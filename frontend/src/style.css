@@ -217,10 +217,16 @@ main {
 }
 .composer-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
+.composer input {
+  min-width: 0;
+  width: min(160px, 100%);
+}
 .composer select {
+  min-width: 0;
   border: 0;
   background: transparent;
   max-width: 190px;

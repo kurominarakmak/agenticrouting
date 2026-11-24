@@ -66,7 +66,9 @@ function App() {
     [busy, setBusy] = useState(false),
     [live, setLive] = useState(""),
     [prompt, setPrompt] = useState(""),
-    [route, setRoute] = useState("auto"),
+    [route, setRoute] = useState("codex-chatgpt"),
+    [workflow, setWorkflow] = useState("single"),
+    [model, setModel] = useState(""),
     [repo, setRepo] = useState("demo"),
     [drawer, setDrawer] = useState(false),
     [notifications, setNotifications] = useState(false),
@@ -119,7 +121,7 @@ function App() {
           ...data.notifications.map((n) => n.id),
         );
         setS(data);
-        setRepo((current) => data.resources.repositories.includes(current)
+        setRepo((current) => current === "__project_alias__" || data.resources.repositories.includes(current)
           ? current
           : (data.resources.repositories[0] || ""));
         setError("");
@@ -190,7 +192,8 @@ function App() {
           text: prompt,
           conversation: conversation || null,
           repo,
-          override: route,
+          workflow,
+          override: workflow === "auto" ? route : model ? route + "|" + model : route,
         },
         (e) => {
           if (e.type === "delta") {
@@ -708,29 +711,47 @@ function App() {
               />
               <div className="composer-toolbar">
                 <select
-                  aria-label="Routing mode"
-                  value={route}
-                  onChange={(e) => setRoute(e.target.value)}
+                  aria-label="Execution mode"
+                  value={workflow}
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    setWorkflow(mode);
+                    setRoute(mode === "auto" ? "auto" : mode === "local" ? "dsh-local" : "codex-chatgpt");
+                    setModel("");
+                  }}
                 >
-                  {[
-                    "auto",
-                    "local-only",
-                    "codex-chatgpt",
-                    "claude-subscription",
-                    "glm-coding-plan",
-                    "dsh-local",
-                    ...(s?.registry.runtimes
-                      .filter((r) => ["ollama", "lmstudio"].includes(r.harness))
-                      .map((r) => r.id) || []),
-                  ].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
+                  <option value="single">Single Agent</option>
+                  <option value="team">Agent Team</option>
+                  <option value="local">Local Agent (DSH)</option>
+                  <option value="answer">Answer</option>
+                  <option value="auto">Auto (experimental)</option>
                 </select>
+                <select aria-label="Routing mode" value={route}
+                  onChange={(e) => { setRoute(e.target.value); setModel(""); }}>
+                  {(workflow === "local" ? ["dsh-local"] :
+                    [
+                      ...(workflow === "auto" ? ["auto", "local-only", "dsh-local",
+                        ...(s?.registry.runtimes.filter((r) => ["ollama", "lmstudio"].includes(r.harness)).map((r) => r.id) || [])] : []),
+                      "codex-chatgpt", "claude-subscription", "glm-coding-plan",
+                      ...(workflow === "answer" ? (s?.registry.providers || []).filter((p) => p.enabled).map((p) => "provider:" + p.id) : []),
+                    ]).map((x) => <option key={x}>{x}</option>)}
+                </select>
+                {route.startsWith("provider:") ? (
+                  <select aria-label="Exact model ID" required value={model} onChange={(e) => setModel(e.target.value)}>
+                    <option value="">Choose model</option>
+                    {(s?.registry.providers?.find((p) => "provider:" + p.id === route)?.models || [])
+                      .map((m) => <option key={m.id}>{m.id}</option>)}
+                  </select>
+                ) : workflow !== "auto" && workflow !== "local" && (
+                  <input aria-label="Exact model ID" placeholder="Configured model" value={model}
+                    onChange={(e) => setModel(e.target.value)} maxLength={200} />
+                )}
                 <select
                   aria-label="Repository"
                   value={repo}
                   onChange={(e) => setRepo(e.target.value)}
                 >
+                  <option value="__project_alias__">Match project in message</option>
                   {s?.resources.repositories.map((x) => (
                     <option key={x}>{x}</option>
                   ))}
@@ -744,6 +765,7 @@ function App() {
                   ↑
                 </Button>
               </div>
+              {workflow === "team" && <small>Planner and Reviewer use their manual selections in Settings.</small>}
               <small>
                 Work continues on your home computer after this browser closes.
               </small>
@@ -799,6 +821,7 @@ function App() {
           <Badge>{task.status}</Badge>
           <h1>{task.title}</h1>
           <p>{task.activity}</p>
+          {task.graph_node && <p>Workflow node: {task.graph_node}</p>}
           <p>
             {task.route.runtime} · revision {task.revision} · attempts{" "}
             {task.attempts}

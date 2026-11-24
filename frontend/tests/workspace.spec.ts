@@ -37,6 +37,7 @@ test("real task state and inspector agree with the API", async ({
   await expect(
     page.getByRole("dialog", { name: "Task inspector" }),
   ).toContainText(task.activity);
+  if (task.graph_node) await expect(page.getByRole("dialog")).toContainText("Workflow node: " + task.graph_node);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
@@ -67,6 +68,7 @@ test("local stream persists without creating a job", async ({
       })
       .then((r) => r.json());
   const before = await state();
+  await page.getByLabel("Execution mode").selectOption("auto");
   await page
     .getByLabel("Message", { exact: true })
     .fill("How many legs does a dog have?");
@@ -108,7 +110,7 @@ test("chat shows the recorded agents and times for its own task", async ({ page,
   ).then((r) => r.json());
   test.skip(!agent_calls?.length, "A recorded agent call is required");
   const call = agent_calls[0];
-  await page.clock.setFixedTime(new Date((call.created + 4 * 3600 + 60) * 1000));
+  await page.clock.setFixedTime(new Date((Math.max(call.created, task.completed_at) + 4 * 3600 + 60) * 1000));
   await page.addInitScript((id) => localStorage.setItem("pawConversation", id), task.conversation);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
@@ -133,6 +135,7 @@ test("chat shows the recorded agents and times for its own task", async ({ page,
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await page.getByRole("button", { name: "＋ New chat", exact: true }).click();
   await expect(activity.getByRole("heading", { name: "Recent agent calls" })).toHaveCount(0);
+  await page.getByLabel("Execution mode").selectOption("auto");
   await page.getByLabel("Message", { exact: true }).fill("How many legs does a dog have?");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(activity.getByText("Built-in answer", { exact: true })).toBeVisible();
@@ -199,6 +202,7 @@ test("rich module failure keeps the workspace and persisted reply usable", async
   await page.route("**/prose-*.js", (route) => route.abort());
   await page.reload();
   await page.getByRole("button", { name: "＋ New chat", exact: true }).click();
+  await page.getByLabel("Execution mode").selectOption("auto");
   await page
     .getByLabel("Message", { exact: true })
     .fill("How many legs does a dog have?");
@@ -229,6 +233,7 @@ test("provider settings persist and bind a manual planner model without inferenc
 
   await page.getByLabel("planner selection").selectOption("manual");
   await page.getByLabel("planner Enabled").check();
+  await page.getByLabel("planner backend").selectOption("api");
   await page.getByLabel("planner provider").selectOption("browser-fixture");
   await page.getByLabel("planner model").fill("fixture-model-v1");
   await page.getByRole("button", { name: "Save provider and orchestration settings" }).click();

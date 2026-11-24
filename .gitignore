@@ -21,3 +21,5 @@ __pycache__/
 /frontend/test-results/
 /frontend/playwright-report/
 /test-results/
+
+/.venv/

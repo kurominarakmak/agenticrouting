@@ -39,7 +39,7 @@ def remove_negated_actions(text,actions):
  for start,end in reversed(removed):output=output[:start]+' '+output[end:]
  return output,found & names
 
-SAFE={'activity','reason','tool','call_id','exit_code','is_error','source_count','source_hashes','event_count','input_tokens','output_tokens','sample_size','evidence_ids','capability','verified','runtime','model','reasoning_effort','seconds','peak_rss_bytes','cpu_seconds','timestamp_kind','role','intent','difficulty','delegation','confidence','provider','iteration','finding_count','blocking_count','stage','status','branch','url','policy'}
+SAFE={'node','activity','reason','tool','call_id','exit_code','is_error','source_count','source_hashes','event_count','input_tokens','output_tokens','sample_size','evidence_ids','capability','verified','runtime','model','reasoning_effort','seconds','peak_rss_bytes','cpu_seconds','timestamp_kind','role','intent','difficulty','delegation','confidence','provider','iteration','finding_count','blocking_count','stage','status','branch','url','policy'}
 def bind(app):
  global A
  A=app

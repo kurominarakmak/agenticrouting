@@ -13,6 +13,7 @@ export interface Task {
   revision: number;
   attempts: number;
   error: string;
+  graph_node?: string | null;
   route: Record<string, any> & { runtime?: string; decision_source?: string; supervisor_decision?: Record<string, any>; assignments?: Record<string, any> };
   delivery?: PreparedDelivery | null;
   plan: unknown;

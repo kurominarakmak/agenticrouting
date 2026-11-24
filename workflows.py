@@ -108,7 +108,7 @@ def review_changes(task,job,artifact,diff,receipt,iteration,deadline=None):
     return safe
 
 
-def local_task(task,job,artifact):
+def local_result(task,job,artifact):
     a=services.A
     services.stage(task.id,'running','Local subagent is inspecting scoped repository context')
     inv=services.inventory(job['repo'])
@@ -146,15 +146,25 @@ def local_task(task,job,artifact):
         (artifact/'dsh-tool-sources.json').write_text(json.dumps({'revision':job['revision'],'sources':tool_sources},indent=2))
     receipt={'runtime':'dsh-local' if dsh.get('enabled') else 'ollama','model':model,'observed_at':time.time(),'observation_file':'observations.json','tool_sources':tool_sources,
              'verification':'Repository inventory and source hashes are deterministic; the model interpretation requires downstream verification.'}
+    return clean, receipt
+
+
+def complete_local(task, job, text, receipt):
+    a=services.A
     with a.gate(),a.db() as c:
         live=c.execute('SELECT * FROM paw_jobs WHERE task_id=?',(task.id,)).fetchone()
         if live['cancel'] or live['paused'] or live['revision']!=job['revision']:raise a.Interrupted('Local subtask interrupted or revised')
         if job['kind']=='research':
-            a.KB.request_review(c,task.id,summary=output.read_text(),metadata=receipt,expected_run_id=task.current_run_id)
-        elif not a.KB.complete_task(c,task.id,summary=output.read_text(),metadata=receipt,expected_run_id=task.current_run_id,fire_lifecycle_hook=False):
+            a.KB.request_review(c,task.id,summary=text,metadata=receipt,expected_run_id=task.current_run_id)
+        elif not a.KB.complete_task(c,task.id,summary=text,metadata=receipt,expected_run_id=task.current_run_id,fire_lifecycle_hook=False):
             raise ValueError('Local subtask lost its active claim')
     services.stage(task.id,'review' if job['kind']=='research' else 'done','Local research requires source/claim review' if job['kind']=='research' else 'Local context handoff is ready for its parent')
     services.notify(task.id,'completed','Local context analysis completed')
+
+
+def local_task(task, job, artifact):
+    text, receipt = local_result(task, job, artifact)
+    complete_local(task, job, text, receipt)
 
 
 def preflight(task,job,artifact):
@@ -261,6 +271,8 @@ def action(task_id,conversation,name,actor=None):
             if job['approval']=='pending' and name!='approve':raise ValueError('Execution approval is required; use the explicit approval action')
             if name=='approve' and job['approval']!='pending':raise ValueError('No pending execution approval')
             if task.status=='running':raise ValueError('Wait for the current process to stop')
+            if task.status=='review' and json.loads(job['route']).get('workflow') in ('single','team'):
+                raise ValueError('Use the acceptance action or submit a revised instruction')
             children=c.execute('SELECT j.* FROM paw_jobs j JOIN task_links l ON l.parent_id=j.task_id WHERE l.child_id=?',(task_id,)).fetchall()
             for child in children:
                 ct=a.KB.get_task(c,child['task_id'])
@@ -277,6 +289,18 @@ def action(task_id,conversation,name,actor=None):
         elif name=='accept_review':
             if task.status!='review':raise ValueError('Task is not in review')
             if job['kind']=='pr_review':raise ValueError('A pull-request review can complete only after authenticated GitHub readback confirms MERGED')
+            route = json.loads(job['route'])
+            if route.get('workflow') in ('single','team'):
+                if actor != 'authenticated-owner' or job['cancel'] or job['paused']:
+                    raise ValueError('Current verified changes require explicit owner approval')
+                import pr_delivery
+                delivery = pr_delivery.snapshot(task_id)
+                if delivery and delivery.get('pr_url'):
+                    raise ValueError('Published changes remain in review pending repository review')
+                a.KB.reopen_review_task(c, task_id)
+                c.execute("UPDATE paw_jobs SET approval='graph-approved',stage='queued',activity='Owner approved checkpoint resume' WHERE task_id=?", (task_id,))
+                control.emit(task_id,'graph.approved',{'revision':job['revision']},conn=c)
+                return {'task_id':task_id,'action':name}
             if job['kind']=='execute':
                 receipt=a.STATE/'artifacts'/task_id/('receipt-%d.json'%job['revision'])
                 if not receipt.exists() or json.loads(receipt.read_text()).get('exit_code')!=0:raise ValueError('No passing acceptance receipt for current revision')

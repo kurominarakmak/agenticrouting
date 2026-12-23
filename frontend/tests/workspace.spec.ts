@@ -1,13 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-const origin = new URL(process.env.SYNTROPIC_URL || "http://127.0.0.1:8788/ui/")
-  .origin;
-const token = readFileSync(
-  process.env.SYNTROPIC_TOKEN_FILE ||
-    `${homedir()}/Library/Application Support/Personal AI Work/state/token`,
-  "utf8",
-).trim();
+import { fixtureTarget } from "../fixtureTarget";
+const { origin, tokenFile } = fixtureTarget();
+const token = readFileSync(tokenFile, "utf8").trim();
 test.beforeEach(async ({ page }) => {
   await page.addInitScript((t) => sessionStorage.setItem("pawToken", t), token);
   await page.goto("");

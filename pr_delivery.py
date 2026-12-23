@@ -18,10 +18,12 @@ PRIVATE_PATH = re.compile(r"(?i)(?:^|/)(?:\.env(?:\.|$)|[^/]*(?:secret|credentia
 NO_AUTOMATIC_DELIVERY = re.compile(r"(?i)\b(?:do not|don't|never|without|no)\s+(?:automatically\s+)?(?:commit|push|publish(?:ing)?|create\s+(?:a\s+)?(?:pr|pull request))\b")
 
 
-def _policy(repo):
-    value=services.orchestration_settings().get('pr_policy',{}).get(repo,{})
-    return {'require_commit_approval':True,'require_push_approval':True,
-            'automatic_pr_after_verification':False,'require_owner_review_before_done':True}|value
+def _policy(job):
+    manual = {'require_commit_approval':True,'require_push_approval':True,
+              'automatic_pr_after_verification':False,'require_owner_review_before_done':True}
+    if json.loads(job['route']).get('multi_project'):
+        return manual
+    return manual | services.orchestration_settings().get('pr_policy',{}).get(job['repo'],{})
 
 
 def _get(task_id):
@@ -84,7 +86,7 @@ def prepare(task,job,worktree,receipt,diff):
     paths=_changed_paths(worktree)
     if not isinstance(receipt,dict) or receipt.get('revision')!=job['revision'] or receipt.get('exit_code')!=0:
         raise ValueError('PR preparation requires current passing verification evidence')
-    policy=_policy(job['repo']);publish_allowed=not bool(SECRET.search(diff))
+    policy=_policy(job);publish_allowed=not bool(SECRET.search(diff))
     if not publish_allowed:publish_reason='Patch secret scan found a credential-like value; publication is disabled.'
     else:publish_reason='Owner approval is required for each repository mutation.'
     with app.db() as c:
@@ -124,7 +126,7 @@ def prepare(task,job,worktree,receipt,diff):
 def snapshot(task_id):
     row,job=_get(task_id)
     if not row:return None
-    policy=_policy(job['repo']) if job else {}
+    policy=_policy(job) if job else {}
     row['changed_files']=json.loads(row['changed_files'] or '[]')
     row['action_log']=json.loads(row.get('action_log') or '{}')
     row['policy']=policy
@@ -138,7 +140,13 @@ def _check_current(task_id,actor):
     if not row or not job:raise ValueError('No prepared PR patch exists for this task')
     if job['cancel'] or job['paused']:raise ValueError('Cancelled or paused tasks cannot perform repository delivery actions')
     if row['revision']!=job['revision']:raise ValueError('Prepared patch is stale for the current task revision')
+    if json.loads(job['route']).get('multi_project') and job['stage']!='done':
+        raise ValueError('Accept this repository’s verified patch before delivery')
     if not row['publish_allowed']:raise ValueError('PR publication was blocked by the secret scan')
+    if json.loads(job['route']).get('upstream_task'):
+        app = services.A
+        with app.db() as conn:
+            app.validate_handoff(conn, task_id, job['conversation'], app.read_receipt(task_id, job['revision']))
     repo=services.A.CONFIG['repositories'][job['repo']]
     worktree=services.A.STATE/'worktrees'/task_id
     if not worktree.is_dir() or not worktree.resolve().is_relative_to((services.A.STATE/'worktrees').resolve()):raise ValueError('Task worktree is unavailable')
@@ -165,7 +173,7 @@ def _check_current(task_id,actor):
 
 
 def _commit_locked(task_id,actor):
-    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job['repo'])
+    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job)
     if actor=='owner-policy' and policy['require_commit_approval']:raise ValueError('Owner policy still requires separate commit approval')
     if row['commit_sha']:return snapshot(task_id)
     paths=_changed_paths(worktree)
@@ -191,7 +199,7 @@ def commit(task_id,actor):
 
 
 def _push_locked(task_id,actor):
-    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job['repo'])
+    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job)
     if actor=='owner-policy' and policy['require_push_approval']:raise ValueError('Owner policy still requires separate push approval')
     if not row['commit_sha']:raise ValueError('Commit approval and local commit are required before push')
     remote_url=_git(worktree,'remote','get-url','origin')
@@ -219,7 +227,7 @@ def push(task_id,actor):
 
 
 def _create_pr_locked(task_id,actor):
-    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job['repo'])
+    actor,row,job,repo,worktree=_check_current(task_id,actor);policy=_policy(job)
     if actor=='owner-policy' and (not policy['automatic_pr_after_verification'] or policy['require_commit_approval'] or policy['require_push_approval']):
         raise ValueError('Owner policy does not preauthorize automatic PR creation')
     if not row['commit_sha'] or not row['pushed_at']:raise ValueError('Confirmed push is required before PR creation')
@@ -267,7 +275,7 @@ def create_pr(task_id,actor):
 def automatic_delivery(task_id):
     row,job=_get(task_id)
     if not row or not job:return None
-    policy=_policy(job['repo'])
+    policy=_policy(job)
     # Saving this explicit combination is an owner preauthorization; every default keeps
     # the commit, push and PR action on a separate authenticated button.
     if not (policy['automatic_pr_after_verification'] and not policy['require_commit_approval'] and not policy['require_push_approval']):

@@ -1,4 +1,5 @@
 """Capability discovery, scoped retrieval and tool boundaries for the local application."""
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -170,8 +171,8 @@ def update_settings(data):
     return settings()
 
 
-def notify(task_id, kind, text):
-    with A.db() as c:
+def notify(task_id, kind, text, conn=None):
+    with (A.db() if conn is None else nullcontext(conn)) as c:
         c.execute('INSERT INTO paw_notifications(task_id,kind,text,created) VALUES(?,?,?,?)',(task_id,kind,text[:2000],time.time()))
         if kind=='approval':
             pending=c.execute('SELECT approval FROM paw_jobs WHERE task_id=?',(task_id,)).fetchone()
@@ -184,6 +185,35 @@ def stage(task_id, name, activity='', error=None):
         if activity:
             A.KB.add_comment(c,task_id,'executor',activity[:2000])
         control.emit(task_id,{'planning':'planning.started','verifying':'verification.started','done':'task.completed','failed':'task.failed','waiting_dependency':'subtask.dispatched','paused':'task.paused','review':'approval.requested'}.get(name,'task.'+name),{'activity':activity},conn=c)
+
+
+def codex_model_catalog():
+    try:
+        rows = json.loads((Path.home()/'.codex'/'models_cache.json').read_text())['models']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {item['slug']: item for item in rows if isinstance(item, dict) and isinstance(item.get('slug'), str)
+            and item.get('visibility') == 'list'} if isinstance(rows, list) else {}
+
+
+def native_efforts(runtime):
+    if runtime == 'codex-chatgpt':
+        observed = {model: [entry['effort'] for entry in (item.get('supported_reasoning_levels') or [])]
+                    for model, item in codex_model_catalog().items()}
+        return observed | A.CONFIG.get('codex_reasoning_efforts_by_model', {})
+    if runtime == 'claude-subscription':
+        return A.CONFIG.get('claude_reasoning_efforts_by_model', {})
+    return {}
+
+
+def native_fast_models(runtime):
+    if runtime == 'codex-chatgpt':
+        observed = [model for model, item in codex_model_catalog().items()
+                    if any(tier.get('id') in ('priority', 'fast') for tier in (item.get('service_tiers') or []))]
+        return A.CONFIG.get('codex_fast_models', observed)
+    if runtime == 'claude-subscription':
+        return A.CONFIG.get('claude_fast_models', [])
+    return []
 
 
 def http_json(url, body=None, timeout=3):
@@ -206,7 +236,10 @@ def _discover_unlocked(force=False):
     codex_configured=bool(A.CONFIG.get('codex_model') and A.CONFIG.get('codex_reasoning_effort'))
     rows.append({'id':'codex-chatgpt','name':'Codex CLI','harness':'codex','available':auth_available and codex_configured,'execution_budget':budget,
                  'installed':bool(codex and Path(codex).is_file()),'authentication':'ChatGPT' if auth else 'Sign in with codex login',
-                 'reasoning_effort':A.CONFIG.get('codex_reasoning_effort'),'models':[A.CONFIG['codex_model']] if A.CONFIG.get('codex_model') else [],'model_source':'explicit configuration' if codex_configured else 'unconfigured; no default model inferred',
+                 'reasoning_efforts_by_model':native_efforts('codex-chatgpt'),
+                 'fast_models':native_fast_models('codex-chatgpt'),'auto_compact_tokens':A.AUTO_COMPACT_TOKENS,
+                 'default_efforts_by_model':{model:item.get('default_reasoning_level') for model,item in codex_model_catalog().items()},
+                 'default_model':A.CONFIG.get('codex_model'),'reasoning_effort':A.CONFIG.get('codex_reasoning_effort'),'models':list(dict.fromkeys(([A.CONFIG['codex_model']] if codex_configured else []) + list(codex_model_catalog()))),'model_source':'explicit configuration' if codex_configured else 'unconfigured; no default model inferred',
                  'capabilities':['reasoning','read-only','workspace-write','planning'],'tools':['filesystem','git','tests'],
                  'quota':'unknown','billing':'subscription','reliability':'observed in local evidence; no comparative ranking'})
     claude=A.CONFIG.get('claude') or shutil.which('claude')
@@ -217,7 +250,10 @@ def _discover_unlocked(force=False):
     claude_configured=bool(A.CONFIG.get('claude_model'))
     rows.append({'id':'claude-subscription','name':'Claude Code','harness':'claude','available':supported and claude_configured,
                  'installed':bool(claude),'authentication':'first-party OAuth; plan allowance unknown' if supported else 'Isolated CLI profile has no usable subscription login; authenticate through the official Claude flow without importing tokens',
-                 'models':[A.CONFIG['claude_model']] if A.CONFIG.get('claude_model') else [],'model_source':'explicit configuration' if claude_configured else 'unconfigured; no default model inferred',
+                 'reasoning_efforts_by_model':native_efforts('claude-subscription'),
+                 'fast_models':native_fast_models('claude-subscription'),'auto_compact_tokens':A.AUTO_COMPACT_TOKENS,
+                 'default_model':A.CONFIG.get('claude_model'),
+                 'models':list(dict.fromkeys(([A.CONFIG['claude_model']] if claude_configured else []) + list(native_efforts('claude-subscription')))),'model_source':'explicit configuration' if claude_configured else 'unconfigured; no default model inferred',
                  'capabilities':['reasoning','read-only','workspace-write'],'tools':['filesystem'],
                  'quota':'unknown','billing':'subscription','reliability':'not assumed from login alone'})
     models=[]

@@ -19,6 +19,7 @@ class TaskState(TypedDict, total=False):
     before_hashes: dict
     output: str
     agentlog: str
+    upstream: dict | None
     receipt: dict
     diff: str
     review: dict | None

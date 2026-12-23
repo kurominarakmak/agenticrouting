@@ -60,7 +60,7 @@ class ManualGraphTests(unittest.TestCase):
             'pr_policy': {'demo': {'require_owner_review_before_done': True}},
         }})
         with patch.object(app, 'route', side_effect=AssertionError('No AI routing')):
-            result = app.submit('Implement greeting.py in capstone', repo='__project_alias__', workflow='team',
+            result = app.submit('/poteto-mode --skill tdd Implement greeting.py in capstone', repo='__project_alias__', workflow='team',
                                 override='codex-chatgpt|fixture-native-model')
         task_id = result['task_id']
         verdict = {'approved': True, 'findings': [], 'summary': 'Checked actual diff'}
@@ -68,6 +68,13 @@ class ManualGraphTests(unittest.TestCase):
              patch.object(app.workflows, 'review_changes', return_value=verdict) as reviewer:
             app.worker(once=True)
         planner.assert_called_once()
+        self.assertTrue(result['route']['pstack'])
+        self.assertEqual(result['route']['pstack_skill'], 'tdd')
+        self.assertIn('# TDD Bug Fix', planner.call_args.args[3])
+        self.assertIn('Pstack-inspired task playbook', planner.call_args.args[3])
+        self.assertNotIn('/poteto-mode', planner.call_args.args[3])
+        with self.assertRaisesRegex(ValueError, 'skill names'):
+            app.submit('/poteto-mode --skill ../escape Do work', workflow='single')
         reviewer.assert_called_once()
         self.assertIn('greeting.py', reviewer.call_args.args[3])
         status = app.snapshot()['tasks'][0]
@@ -106,3 +113,50 @@ class ManualGraphTests(unittest.TestCase):
         with app.db() as c:
             native_calls = c.execute('SELECT COUNT(*) FROM paw_native_calls').fetchone()[0]
         self.assertEqual(native_calls, 1)
+
+    def test_verified_fix_recall_is_scoped_and_enters_the_worker_prompt(self):
+        app.CONFIG['repositories']['other'] = dict(app.CONFIG['repositories']['demo'])
+        result = app.submit('Implement greeting function for blank names', workflow='single', override='codex-chatgpt')
+        task_id = result['task_id']
+        payload = {
+            'task_id': task_id, 'conversation': result['conversation'], 'revision': 1,
+            'symptom': 'Greeting function returns an empty message for a blank name',
+            'cause': 'Blank name does not trigger the default greeting',
+            'fix': 'Use friend when name is empty',
+            'check': 'Run the independent greeting verifier with an empty name',
+        }
+        request = lambda fields, **kwargs: test_app.PilotTests.request(
+            self, 'POST', '/api/memory/verified-fix', fields, **kwargs)
+        self.assertEqual(request(payload, auth=False)[0], 403)
+        self.assertEqual(request(payload)[0], 400)
+        app.worker(once=True)
+        self.assertEqual(request(payload | {'revision': 2})[0], 400)
+        self.assertEqual(request(payload | {'fix': 'password=fixture-secret'})[0], 400)
+        code, saved = request(payload)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved['scope'], 'project')
+        self.assertEqual(app.snapshot()['tasks'][0]['fix_memory_scope'], 'project')
+        query = 'Fix the greeting function for blank names'
+        self.assertEqual(app.fix_memory.recall(query, 'demo')[0]['task_id'], task_id)
+        self.assertEqual(app.fix_memory.recall(query, 'other'), [])
+        self.assertEqual(app.fix_memory.recall(query, 'demo', frontier=True), [])
+        self.assertEqual(request(payload | {'scope': 'global', 'share_frontier': True})[0], 200)
+        self.assertEqual(app.fix_memory.recall(query, 'other', frontier=True)[0]['task_id'], task_id)
+
+        next_task = app.submit(query, repo='other', workflow='single', override='codex-chatgpt')
+        with patch.object(app, 'run_child', wraps=app.run_child) as child:
+            app.worker(once=True)
+        prompt = next(call.args[5] for call in child.call_args_list if call.kwargs.get('role') == 'worker')
+        self.assertIn('Past verified fixes', prompt)
+        self.assertIn('Use friend when name is empty', prompt)
+        self.assertIn('check the cause before adapting', prompt)
+        with app.db() as conn:
+            event = conn.execute(
+                "SELECT payload FROM paw_agent_events WHERE task_id=? AND event_type='memory.recalled'",
+                (next_task['task_id'],),
+            ).fetchone()
+        self.assertIn(task_id, event['payload'])
+
+        worktree = self.state / 'worktrees' / task_id
+        (worktree / 'greeting.py').write_text('manually changed after verification')
+        self.assertEqual(request(payload)[0], 400)

@@ -485,6 +485,16 @@ else:sys.exit(2)
             pr_delivery.prepare(task,job,worktree,receipt,app.change_patch(worktree))
         self.assertIsNone(pr_delivery.snapshot(result['task_id'])['commit_sha'])
 
+    def test_tracked_change_patch_applies_to_clean_checkout(self):
+        tracked = self.repo / 'README.md'
+        tracked.write_text('Changed tracked content\n')
+        patch = app.change_patch(self.repo)
+        clean = self.root / 'clean-checkout'
+        subprocess.run(['git', 'clone', '--quiet', str(self.repo), str(clean)], check=True)
+        subprocess.run(['git', 'apply', '--check', '-'], cwd=clean, input=patch, text=True, check=True)
+        subprocess.run(['git', 'apply', '-'], cwd=clean, input=patch, text=True, check=True)
+        self.assertEqual((clean / 'README.md').read_text(), tracked.read_text())
+
     def test_tracked_benign_deletions_are_supported_by_pr_changed_path_scan(self):
         (self.repo/'remove-me.txt').write_text('ordinary tracked content\n')
         subprocess.run(['git','-C',str(self.repo),'add','.'],check=True)

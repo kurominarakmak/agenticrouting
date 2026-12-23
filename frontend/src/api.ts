@@ -6,6 +6,7 @@ export interface Task {
   column: string;
   activity: string;
   conversation: string;
+  repo?: string;
   parent_id: string | null;
   started_at?: number | null;
   completed_at?: number | null;
@@ -14,6 +15,7 @@ export interface Task {
   attempts: number;
   error: string;
   graph_node?: string | null;
+  fix_memory_scope?: "project" | "global" | null;
   route: Record<string, any> & { runtime?: string; decision_source?: string; supervisor_decision?: Record<string, any>; assignments?: Record<string, any> };
   delivery?: PreparedDelivery | null;
   plan: unknown;
@@ -70,6 +72,8 @@ export interface PreparedDelivery {
   title: string;
   body_path: string;
   patch_path: string;
+  patch_available: boolean;
+  body_available: boolean;
   patch_sha256: string;
   publish_allowed: number | boolean;
   status: string;
@@ -99,6 +103,14 @@ export interface Runtime {
   id: string;
   name: string;
   harness: string;
+  model?: string;
+  models?: string[];
+  reasoning_effort?: string;
+  reasoning_efforts_by_model?: Record<string, string[]>;
+  default_model?: string | null;
+  default_efforts_by_model?: Record<string, string>;
+  fast_models?: string[];
+  auto_compact_tokens?: number;
   available: boolean;
   authentication?: string;
   capabilities: string[];
@@ -183,9 +195,11 @@ export async function stream(
   token: string,
   data: unknown,
   onEvent: (e: StreamEvent) => void,
+  signal?: AbortSignal,
 ) {
   const r = await fetch("/api/chat/stream", {
     method: "POST",
+    signal,
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",

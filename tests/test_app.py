@@ -125,6 +125,85 @@ Path(args[args.index('-o')+1]).write_text('Fixture claims success')
     def task(self, task_id):
         with app.db() as conn:return app.KB.get_task(conn, task_id)
 
+    def test_model_options_reach_the_native_cli(self):
+        model = app.CONFIG['codex_model']
+        app.CONFIG['codex_fast_models'] = [model]
+        app.CONFIG['codex_reasoning_efforts_by_model'] = {model: ['low', 'medium', 'max', 'ultra']}
+        payload = {'text': 'Implement the greeting helper', 'workflow': 'single', 'override': 'codex-chatgpt',
+                   'reasoning_effort': 'ultra', 'fast_mode': True}
+        code, reply = self.request('POST', '/api/chat', payload)
+        self.assertEqual(code, 200, reply)
+        worker = reply['route']['assignments']['worker']
+        argv = app.codex_argv(self.repo, self.root/'reply', worker['model'], worker['reasoning_effort'], worker['fast_mode'])
+        self.assertIn('model_reasoning_effort="ultra"', argv)
+        self.assertIn('service_tier="fast"', argv)
+        self.assertIn('model_auto_compact_token_limit=400000', argv)
+        self.assertNotIn('service_tier="fast"', app.codex_argv(self.repo, self.root/'reply'))
+        with patch.object(app.services, 'codex_model_catalog', return_value={model: {'context_window': 200_000}}):
+            self.assertIn('model_auto_compact_token_limit=190000', app.codex_argv(self.repo, self.root/'reply'))
+        claude = app.claude_argv(runtime='claude-subscription', model='fixture-claude', effort='max', fast_mode=True)
+        self.assertEqual(claude[claude.index('--autocompact') + 1], '400000')
+        self.assertEqual(claude[claude.index('--effort') + 1], 'max')
+        self.assertTrue(json.loads(claude[claude.index('--settings') + 1])['fastMode'])
+        app.CONFIG['codex_fast_models'] = []
+        self.assertEqual(self.request('POST', '/api/chat', payload)[0], 400)
+
+    def test_multi_project_patch_review_is_independent(self):
+        second = self.root / 'second'
+        subprocess.run(['git', 'clone', '-q', '--no-hardlinks', str(self.repo), str(second)], check=True)
+        app.CONFIG['repositories']['second'] = app.CONFIG['repositories']['demo'] | {'path': str(second)}
+        app.CONFIG['repositories']['alias'] = app.CONFIG['repositories']['demo']
+        app.services.update_settings({'orchestration': {'pr_policy': {
+            repo: {'require_owner_review_before_done': False, 'automatic_pr_after_verification': True,
+                   'require_commit_approval': False, 'require_push_approval': False}
+            for repo in ('demo', 'second')
+        }}})
+        payload = {'text': 'Implement the greeting fallback in each repository',
+                   'workflow': 'single', 'override': 'codex-chatgpt', 'projects': ['demo', 'second']}
+        for bad in (['demo', 'missing'], ['demo', 'alias'], ['demo', 'demo']):
+            self.assertEqual(self.request('POST', '/api/chat', payload | {'projects': bad})[0], 400)
+        with app.db() as conn:
+            real_create = app.create_workspace_task
+            def fail_second(conn, repo, text, routing):
+                if repo == 'second':
+                    raise ValueError('Fixture failed while creating the second task')
+                return real_create(conn, repo, text, routing)
+            with patch.object(app, 'create_workspace_task', side_effect=fail_second):
+                self.assertEqual(self.request('POST', '/api/chat', payload)[0], 400)
+            for table in ('paw_conversations', 'paw_jobs', 'paw_messages', 'tasks'):
+                self.assertEqual(conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+        code, result = self.request('POST', '/api/chat', payload)
+        self.assertEqual(code, 200, result)
+        conversation = result['conversation']
+        first, other = result['task_ids']
+        for _ in range(2):
+            app.worker(once=True)
+
+        def state():
+            snapshot = app.snapshot(conversation)
+            return {item['id']: item for item in snapshot['tasks']}, snapshot['messages']
+
+        tasks, messages = state()
+        self.assertEqual(next(meta['task_ids'] for item in messages if 'task_ids' in (meta := json.loads(item['meta']))), [first, other])
+        for task_id, repo, path in ((first, 'demo', self.repo), (other, 'second', second)):
+            task = tasks[task_id]
+            self.assertEqual((task['conversation'], task['repo'], task['status']), (conversation, repo, 'review'))
+            worktree = self.state / 'worktrees' / task_id
+            self.assertEqual(Path(app.command(['git', '-C', str(worktree), 'rev-parse', '--git-common-dir'])).resolve(), (path / '.git').resolve())
+            self.assertFalse((path / 'greeting.py').exists())
+            self.assertIn('greeting.py', (self.state / task['delivery']['patch_path']).read_text())
+            self.assertEqual(json.loads((self.state / 'artifacts' / task_id / 'receipt-1.json').read_text())['exit_code'], 0)
+            self.assertIsNone(task['delivery']['commit_sha'])
+            self.assertFalse(task['delivery']['policy']['automatic_pr_after_verification'])
+
+        action = {'task_id': first, 'conversation': conversation}
+        self.assertEqual(self.request('POST', '/api/task/action', action | {'action': 'commit_prepared'})[0], 400)
+        self.assertEqual(self.request('POST', '/api/task/action', action | {'action': 'accept_review'})[0], 200)
+        app.worker(once=True)
+        tasks, _ = state()
+        self.assertEqual((tasks[first]['status'], tasks[other]['status']), ('done', 'review'))
+        self.assertIsNone(tasks[first]['delivery']['commit_sha'])
+
     def test_simple_chat_and_missing_market_do_not_call_frontier(self):
         with patch.object(app, 'local_call', side_effect=AssertionError('No inference expected')):
             code, x = self.request('POST', '/api/chat', {'text': 'How many legs does a dog have?'})
@@ -217,6 +296,22 @@ Path(args[args.index('-o')+1]).write_text('Fixture claims success')
         self.start_worker().wait(timeout=10)
         self.assertEqual(self.task(x['task_id']).status,'blocked')
         self.assertTrue((self.state/'worktrees'/x['task_id']).exists())
+
+    def test_explicit_ask_does_not_create_or_revise_a_task(self):
+        with patch.object(app, 'local_call', return_value='Here is an explanation.') as local:
+            status, result = self.request('POST', '/api/chat', {
+                'workflow': 'ask', 'text': 'Implement a greeting function',
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(result['route']['mode'], 'chat')
+        self.assertEqual(result['answer'], 'Here is an explanation.')
+        self.assertNotIn('task_id', result)
+        local.assert_called_once()
+        self.assertEqual(app.snapshot()['task_total'], 0)
+        refused, _ = self.request('POST', '/api/chat', {
+            'workflow': 'ask', 'text': 'Revise the run', 'task_id': 't_other',
+        })
+        self.assertEqual(refused, 400)
 
     def test_http_permissions_and_artifact_scope(self):
         self.assertEqual(self.request('GET','/api/state',auth=False)[0],401)

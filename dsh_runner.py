@@ -2,7 +2,10 @@
 import json,os,sys,time
 from pathlib import Path
 
+from engineering_policy import PONYTAIL_POLICY
+
 SDK_VERSION='0.2.2rc2'
+
 def profile(root,model,mcp_python,config=None,state=None):
     disabled=['persistent-bash','persistent-pwsh','tool-fs','tool-working-directory','attachment-local']
     return [{'id':name,'disabled':True} for name in disabled]+[{'insert':[
@@ -41,7 +44,7 @@ def main():
                 if isinstance(stamp,(int,float)):visible_times.append(max(0,stamp/1000-wall_started))
         if kind in ['tool/call','tool/result','step/start','step/end','turn/start','turn/end'] or n.method=='session.status':
             print(json.dumps({'type':'runtime_event','method':n.method,'payload':n.payload}),flush=True)
-    with DeepSeekHarness(dsh_home=str(home),cwd=str(root),profile='sdk-minimal',provider='syntropic-local',model=request['model'],max_tokens=1024,patches=(str(patch),),env={'SYNTROPIC_LOCAL_KEY':'local-only','DSH_CONTEXT_WINDOW':'8192'}) as harness:
+    with DeepSeekHarness(dsh_home=str(home),cwd=str(root),profile='sdk-minimal',provider='syntropic-local',model=request['model'],max_tokens=1024,patches=(str(patch),),env={'SYNTROPIC_LOCAL_KEY':'local-only','DSH_CONTEXT_WINDOW':'8192','DSH_SYSTEM_PROMPT':PONYTAIL_POLICY}) as harness:
         result=harness.run(request['prompt'],on_notification=event)
         print(json.dumps({'type':'result','session_id':result.session_id,'finish_reason':result.finish_reason,'answer':result.final_response,'metrics':{'ttft_seconds':min(visible_times) if visible_times else None,'usage_observations':usage,'observed_model_responses':len(usage),'tool_calls':tool_calls}}),flush=True)
         if result.finish_reason!='completed':raise ValueError('DSH input did not complete')

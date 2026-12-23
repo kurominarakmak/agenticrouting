@@ -64,7 +64,7 @@ export function AgentActivity({
 }) {
   const rootTasks = tasks.filter((task) => !task.parent_id);
   const current = rootTasks.find((task) => task.column === "In Progress") ?? rootTasks[0];
-  const finished = current?.status === "done";
+  const visibleTasks = rootTasks.some((task) => task.route.multi_project) ? rootTasks : current ? [current] : [];
   const subagents = tasks.filter((task) => task.parent_id);
   const reply = latestChatReply(messages);
   const complete = subagents.filter((task) => task.column === "Done").length;
@@ -73,20 +73,25 @@ export function AgentActivity({
     <aside className="agent-activity" id="agent-activity" aria-labelledby="agent-activity-title">
       <h2 id="agent-activity-title">Agent activity</h2>
       {busy && <p role="status">Processing your message…</p>}
-      {current && (
+      {visibleTasks.length > 0 && (
         <section>
           <h3>Task status</h3>
-          <button className={finished ? "agent-activity-link agent-task-done" : "agent-activity-link"} onClick={() => openTask(current.id)}>
-            <strong>{current.status.replaceAll("_", " ")}</strong>
-            {finished ? (
-              current.completed_at ? <CallTime seconds={current.completed_at} /> : null
-            ) : (
-              <>
-                <span>{current.activity || current.title}</span>
-                {current.started_at ? <CallTime seconds={current.started_at} prefix="Started " /> : null}
-              </>
-            )}
-          </button>
+          {visibleTasks.map((task) => {
+            const finished = task.status === "done";
+            return (
+              <button key={task.id} className={finished ? "agent-activity-link agent-task-done" : "agent-activity-link"} onClick={() => openTask(task.id)}>
+                <strong>{task.route.multi_project && task.repo ? task.repo + " · " : ""}{task.status.replaceAll("_", " ")}</strong>
+                {finished ? (
+                  task.completed_at ? <CallTime seconds={task.completed_at} /> : null
+                ) : (
+                  <>
+                    <span>{task.activity || task.title}</span>
+                    {task.started_at ? <CallTime seconds={task.started_at} prefix="Started " /> : null}
+                  </>
+                )}
+              </button>
+            );
+          })}
         </section>
       )}
       {subagents.length > 0 && (

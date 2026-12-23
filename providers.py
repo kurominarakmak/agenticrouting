@@ -247,8 +247,14 @@ def _request_headers(url, payload, headers, timeout):
         raise ValueError("Provider request failed with HTTP status %d" % exc.code) from None
 
 
+def selectable_efforts(spec, model):
+    if spec.get('type') == 'openai' or (spec.get('type') == 'openai-compatible' and spec.get('reasoning_parameter') == 'reasoning_effort'):
+        return spec.get('reasoning_efforts_by_model', {}).get(model, [])
+    return []
+
+
 def complete(provider_id, model, messages, schema=None, *, role="assistant", task_id=None,
-             share_context=False, on_delta=None, deadline=None):
+             share_context=False, on_delta=None, deadline=None, reasoning_effort=None):
     """One bounded inference request. This adapter has no tool or shell execution path."""
     import control
     spec = registry().get(provider_id)
@@ -268,7 +274,7 @@ def complete(provider_id, model, messages, schema=None, *, role="assistant", tas
         raise ValueError("Metered API usage lacks explicit owner consent")
     if not isinstance(messages, list) or len(messages) > 24 or sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict)) > 50000:
         raise ValueError("Provider context exceeds the bounded input size")
-    role_spec=role_config(role);effort=role_spec.get("reasoning_effort")
+    role_spec=role_config(role);effort=reasoning_effort if reasoning_effort is not None else role_spec.get("reasoning_effort")
     declared_efforts=spec.get("reasoning_efforts_by_model",{}).get(model,[])
     if effort and effort not in declared_efforts:raise ValueError("Reasoning effort is not declared for this provider model")
     limit = spec.get("max_output_tokens", 1200)

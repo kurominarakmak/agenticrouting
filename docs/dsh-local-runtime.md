@@ -1,5 +1,19 @@
 # DSH local agent adapter — historical development observations
 
+## Shared engineering guidance
+
+Syntropic supplies an English Ponytail policy to every DSH session launched by
+`dsh_runner.py`, using the pinned SDK's [system prompt setting](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.2/packages/bundle/sdk-minimal/cordis.patch.yml#L113-L118).
+The policy asks the agent to find prior work, choose the smallest complete change,
+and establish separate evidence for the problem, method, and outcome. It places
+experiment design before implementation and requires honest reporting of what
+was measured or independently reviewed. Scoped DSH remains read-only and can
+propose implementation and verification steps for an authorized worker.
+
+Syntropic’s coding Planner, Worker, and Reviewer use the same English policy
+from `engineering_policy.py`. Role-specific tool permissions and structured
+output requirements still apply.
+
 **Superseded integration status:** see [the current hybrid integration report](hybrid-agent-integration-report.md). The observations below describe the earlier adapter stage; its outstanding-work list and simple model allowlist are historical. Current code adds capability-gated routing, durable events, profiling, mixed native execution and the external read-only bridge. No live deployment has occurred.
 
 The official `deepseek-harness-sdk==0.2.2rc2` was installed into a separate development virtualenv. No live services, user DSH configuration, provider credentials, tasks or worktrees were replaced. This change is uncommitted and not deployed.

@@ -40,6 +40,9 @@ def main():
         notes.mkdir()
         (notes / "routing.txt").write_text("Orbit projects use a local router with offline review.")
         app.CONFIG.update(
+            # This synthetic, DISABLED adapter exercises exact IDs in the owner form. It is never contacted.
+            providers={"list-editor-fixture": {"type": "openai-compatible", "base_url": "http://127.0.0.1:1234/v1",
+                "enabled": False, "remote": False, "models": ["initial-fixture-model"]}},
             codex_reasoning_efforts_by_model={"fixture-native-model": ["low", "medium", "high", "max"]},
             codex_fast_models=["fixture-native-model"], knowledge_roots={
                 "workspace-notes": {"path": str(notes), "share_frontier": False}},

@@ -29,12 +29,13 @@ export function EventTimeline({
 }) {
   const [events, setEvents] = useState<AgentEvent[]>([]),
     [error, setError] = useState(""),
-    [replayed,setReplayed]=useState(false);
+    [replayed, setReplayed] = useState(false);
   useEffect(() => {
     let active = true,
       cursor = 0;
     const abort = new AbortController();
-    setEvents([]);setReplayed(false);
+    setEvents([]);
+    setReplayed(false);
     setError("");
     const accept = (event: AgentEvent) => {
       if (
@@ -78,7 +79,10 @@ export function EventTimeline({
           try {
             while (active) {
               const { value, done } = await reader.read();
-              if (done) throw Error("Live connection ended; reconnecting from the last event.");
+              if (done)
+                throw Error(
+                  "Live connection ended; reconnecting from the last event.",
+                );
               pending += decoder.decode(value, { stream: true });
               let at;
               while ((at = pending.indexOf("\n\n")) >= 0) {
@@ -127,7 +131,7 @@ export function EventTimeline({
       <small>
         Durable replay and live execution facts · revision {revision}
       </small>
-      {!replayed&&!error&&<p role="status">Loading recorded events…</p>}
+      {!replayed && !error && <p role="status">Loading recorded events…</p>}
       {error && <p role="status">{error}</p>}
       <ol>
         {events.map((e) => (

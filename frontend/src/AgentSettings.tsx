@@ -65,7 +65,7 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
     <h2>AI providers and role assignments</h2>
     <p className="subtle">Provider APIs can propose and review work. Repository edits run through a selected native coding harness. Remote context and metered spend require explicit consent. No automatic paid fallback is used.</p>
     <section className="settings-section">
-      <h3>Provider adapters</h3>
+      <h3 tabIndex={-1} data-settings-section="providers">Provider adapters</h3>
       <p className="subtle">Model IDs must be configured exactly or observed through discovery. Secret values never belong here; enter an owner-only reference such as <code>provider.json#API_KEY</code>.</p>
       {Object.entries(draft.providers).map(([id, spec]) => {
         const found = inventory.find((x) => x.id === id);
@@ -101,7 +101,7 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
     </section>
 
     <section className="settings-section">
-      <h3>Agent roles</h3>
+      <h3 tabIndex={-1} data-settings-section="roles">Agent roles</h3>
       {roles.map((role) => {
         const spec = draft.roles[role] || { mode: "auto", enabled: false };
         const provider = draft.providers[spec.provider || ""];
@@ -131,7 +131,7 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
     </section>
 
     <section className="settings-section">
-      <h3>Routing and execution limits</h3>
+      <h3 tabIndex={-1} data-settings-section="limits">Routing and execution limits</h3>
       <div className="settings-grid">
         {([ ["max_iterations", "Worker / review iterations", 1, 3], ["max_concurrency", "Independent tasks at once", 1, 2], ["max_provider_calls_per_task", "Provider calls per task", 1, 30], ["max_native_calls_per_task", "Native calls per task", 1, 30], ["native_call_budget", "Native calls total", 0, 100], ["max_wall_seconds", "Task wall clock seconds", 15, 3600] ] as const).map(([key, title, min, max]) => <label key={key}>{title}<input type="number" min={min} max={max} value={draft.policy[key]} onChange={(e) => updatePolicy(key, Number(e.target.value))}/></label>)}
       </div>
@@ -141,7 +141,7 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
     </section>
 
     <section className="settings-section">
-      <h3>Repository delivery policy</h3>
+      <h3 tabIndex={-1} data-settings-section="delivery">Repository delivery policy</h3>
       <p className="subtle">A verified patch and PR description are prepared locally. Commit, push, and PR creation need separate owner approval by default. An explicit policy can preauthorize all three after verification. Merge and deploy are unavailable.</p>
       {repositories.map((repo) => {
         const policy = Object.assign({ require_commit_approval: true, require_push_approval: true, automatic_pr_after_verification: false, require_owner_review_before_done: true }, draft.pr_policy[repo]);

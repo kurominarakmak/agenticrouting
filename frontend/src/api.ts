@@ -16,7 +16,12 @@ export interface Task {
   error: string;
   graph_node?: string | null;
   fix_memory_scope?: "project" | "global" | null;
-  route: Record<string, any> & { runtime?: string; decision_source?: string; supervisor_decision?: Record<string, any>; assignments?: Record<string, any> };
+  route: Record<string, any> & {
+    runtime?: string;
+    decision_source?: string;
+    supervisor_decision?: Record<string, any>;
+    assignments?: Record<string, any>;
+  };
   delivery?: PreparedDelivery | null;
   plan: unknown;
   dependencies: string[];
@@ -61,10 +66,25 @@ export interface RoleSpec {
 export interface OrchestrationSettings {
   providers: Record<string, ProviderSpec>;
   roles: Record<string, RoleSpec>;
-  policy: { max_iterations: number; max_concurrency: number; max_provider_calls_per_task: number; max_native_calls_per_task: number; native_call_budget: number; max_wall_seconds: number };
+  policy: {
+    max_iterations: number;
+    max_concurrency: number;
+    max_provider_calls_per_task: number;
+    max_native_calls_per_task: number;
+    native_call_budget: number;
+    max_wall_seconds: number;
+  };
   provider_priority: string[];
   excluded_providers: string[];
-  pr_policy: Record<string, { require_commit_approval: boolean; require_push_approval: boolean; automatic_pr_after_verification: boolean; require_owner_review_before_done: boolean }>;
+  pr_policy: Record<
+    string,
+    {
+      require_commit_approval: boolean;
+      require_push_approval: boolean;
+      automatic_pr_after_verification: boolean;
+      require_owner_review_before_done: boolean;
+    }
+  >;
 }
 export interface PreparedDelivery {
   revision: number;
@@ -115,6 +135,12 @@ export interface Runtime {
   authentication?: string;
   capabilities: string[];
   quota: string;
+  execution_budget?: {
+    used: number;
+    limit: number;
+    remaining: number;
+    scope: string;
+  };
 }
 export interface ProviderModel {
   id: string;
@@ -137,8 +163,8 @@ export interface ProviderModel {
 export interface Snapshot {
   tasks: Task[];
   task_total: number;
-  task_next_offset?: number|null;
-  notification_unread_total?:number;
+  task_next_offset?: number | null;
+  notification_unread_total?: number;
   conversation_total: number;
   conversations: { id: string; title: string }[];
   conversation?: string;
@@ -147,14 +173,24 @@ export interface Snapshot {
   worker: { online: boolean };
   resources: { repositories: string[] };
   // Provider-neutral AI adapters are distinct from execution harnesses.
-  registry: { runtimes: Runtime[]; providers?: ProviderModel[]; observed_at?:number };
+  registry: {
+    runtimes: Runtime[];
+    providers?: ProviderModel[];
+    observed_at?: number;
+  };
   settings: {
     routing: string;
     review_before_done: boolean;
     notifications: boolean;
     orchestration?: OrchestrationSettings;
   };
-  notifications: { id: number; kind: string; text: string; task_id?: string; seen?:number|boolean }[];
+  notifications: {
+    id: number;
+    kind: string;
+    text: string;
+    task_id?: string;
+    seen?: number | boolean;
+  }[];
   knowledge: {
     roots: { id: string; path: string; share_frontier: boolean }[];
     sources: unknown[];
@@ -169,7 +205,15 @@ export interface Snapshot {
   }[];
   routing_history: unknown[];
 }
-export class ApiError extends Error {constructor(public status:number,message:string){super(message);this.name='Error';}}
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "Error";
+  }
+}
 export async function api<T>(
   token: string,
   path: string,
@@ -187,7 +231,10 @@ export async function api<T>(
     ? await r.json()
     : await r.text();
   if (!r.ok)
-    throw new ApiError(r.status, typeof value?.error === "string" ? value.error : "Request failed");
+    throw new ApiError(
+      r.status,
+      typeof value?.error === "string" ? value.error : "Request failed",
+    );
   return value as T;
 }
 export type StreamEvent =

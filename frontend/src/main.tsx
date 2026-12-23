@@ -1,25 +1,35 @@
 import { EffortControl, effortName } from "./EffortControl";
 import { AgentActivity } from "./AgentActivity";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Button } from "./vendor/Button";
 import { api, stream, type Task, type Snapshot } from "./api";
 import { Prose, Json, Structured } from "./renderers";
-import {SettingsView} from "./features/SettingsView";
-import {ComposerPicker} from "./components/ComposerPicker";
+import {
+  SettingsView,
+  type ConfigurationSection,
+} from "./features/SettingsView";
+import { QuickNav } from "./components/QuickNav";
+import { RequestContext } from "./components/RequestContext";
+import { observeInbox } from "./notifications";
+import { ComposerPicker } from "./components/ComposerPicker";
 
-import {useAppearance} from "./components/Appearance";
-import {Icon,Modal,TaskCard} from "./components/System";
-import {Topbar,Sidebar,type Page} from "./components/WorkspaceShell";
-import {CommandMenu} from "./components/CommandMenu";
-import {ChatWelcome} from "./features/ChatWelcome";
-import {pageAt,pushView} from "./navigation";
-import {TasksView,needsAttention,useTaskFilters} from "./features/TasksView";
-import {ModelsView} from "./features/ModelsView";
-import {KnowledgeView,useKnowledge} from "./features/KnowledgeView";
-import {TaskInspector} from "./features/TaskInspector";
-import {Notifications} from "./features/Notifications";
-import {ApiError} from "./api";
+import { useAppearance } from "./components/Appearance";
+import { Icon, Modal, TaskCard } from "./components/System";
+import { Topbar, Sidebar, type Page } from "./components/WorkspaceShell";
+import { CommandMenu } from "./components/CommandMenu";
+import { ChatWelcome } from "./features/ChatWelcome";
+import { pageAt, pushView } from "./navigation";
+import {
+  TasksView,
+  needsAttention,
+  useTaskFilters,
+} from "./features/TasksView";
+import { ModelsView } from "./features/ModelsView";
+import { KnowledgeView, useKnowledge } from "./features/KnowledgeView";
+import { TaskInspector } from "./features/TaskInspector";
+import { Notifications } from "./features/Notifications";
+import { ApiError } from "./api";
 import "./tokens.css";
 import "./style.css";
 import "./workspace.css";
@@ -30,20 +40,45 @@ const workflowLabels = {
   answer: "Background answer",
 };
 
-function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNotice:string}) {
-  const theme=useAppearance(),[searchOpen,setSearchOpen]=useState(false);
-  const [historyBusy,setHistoryBusy]=useState(false),[nextOffset,setNextOffset]=useState<number|null|undefined>(undefined);
-  const navigationSerial=useRef(0),draftSerial=useRef(0),historySerial=useRef(0);
-  const inputRef=useRef<HTMLTextAreaElement>(null), draftByThread=useRef(new Map<string,string>());
-  const [revision,setRevision]=useState<{id:string;conversation:string;repo:string;title:string;revision:number;workflow:string}|null>(null);
-  const [submission,setSubmission]=useState<{owner:string;text:string}|null>(null);
+function App({
+  disconnect,
+  authNotice,
+}: {
+  disconnect: (reason?: string) => void;
+  authNotice: string;
+}) {
+  const theme = useAppearance(),
+    [searchOpen, setSearchOpen] = useState(false);
+  const [settingsEntry, setSettingsEntry] =
+    useState<ConfigurationSection | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false),
+    [nextOffset, setNextOffset] = useState<number | null | undefined>(
+      undefined,
+    );
+  const navigationSerial = useRef(0),
+    draftSerial = useRef(0),
+    historySerial = useRef(0);
+  const inputRef = useRef<HTMLTextAreaElement>(null),
+    draftByThread = useRef(new Map<string, string>());
+  const [revision, setRevision] = useState<{
+    id: string;
+    conversation: string;
+    repo: string;
+    title: string;
+    revision: number;
+    workflow: string;
+  } | null>(null);
+  const [submission, setSubmission] = useState<{
+    owner: string;
+    text: string;
+  } | null>(null);
   const [token, setToken] = useState(sessionStorage.getItem("pawToken") || ""),
     [entry, setEntry] = useState(""),
     [s, setS] = useState<Snapshot | null>(null),
     [conversation, setConversation] = useState(
       localStorage.getItem("pawConversation") || "",
     ),
-    [page, setPage] = useState<Page>(()=>pageAt(window.location.hash)),
+    [page, setPage] = useState<Page>(() => pageAt(window.location.hash)),
     [selected, setSelected] = useState<string | null>(null),
     [error, setError] = useState(authNotice),
     [connectionError, setConnectionError] = useState(""),
@@ -59,8 +94,12 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     [fast, setFast] = useState(false),
     [repo, setRepo] = useState("demo"),
     [additionalRepos, setAdditionalRepos] = useState<string[]>([]),
-    [projectDependencies, setProjectDependencies] = useState<Record<string, string>>({}),
-    [projectInstructions, setProjectInstructions] = useState<Record<string, string>>({}),
+    [projectDependencies, setProjectDependencies] = useState<
+      Record<string, string>
+    >({}),
+    [projectInstructions, setProjectInstructions] = useState<
+      Record<string, string>
+    >({}),
     [drawer, setDrawer] = useState(false),
     [notifications, setNotifications] = useState(false),
     [activityPreference, setShowActivity] = useState<boolean | null>(null),
@@ -68,15 +107,33 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
     >([]);
-  const viewScope=useRef({token,conversation,selected,page});viewScope.current={token,conversation,selected,page};
-  const sameRequest=(owner:typeof viewScope.current)=>{const now=viewScope.current;return owner.token===now.token&&owner.conversation===now.conversation&&owner.selected===now.selected;};
-  const showActivity = activityPreference ?? (Boolean(conversation) && window.matchMedia("(min-width: 1080px)").matches);
-  const knowledge=useKnowledge(page==="Knowledge",token),taskFilters=useTaskFilters();
+  const viewScope = useRef({ token, conversation, selected, page });
+  viewScope.current = { token, conversation, selected, page };
+  const sameRequest = (owner: typeof viewScope.current) => {
+    const now = viewScope.current;
+    return (
+      owner.token === now.token &&
+      owner.conversation === now.conversation &&
+      owner.selected === now.selected
+    );
+  };
+  const showActivity =
+    activityPreference ??
+    (Boolean(conversation) && window.matchMedia("(min-width: 1080px)").matches);
+  const knowledge = useKnowledge(page === "Knowledge", token),
+    taskFilters = useTaskFilters();
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (e.key === "Escape") setDrawer(false);
-      if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&viewScope.current.token&&!document.querySelector("dialog[open]")) {
-        e.preventDefault();setDrawer(false);setSearchOpen(true);
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        viewScope.current.token &&
+        !document.querySelector("dialog[open]")
+      ) {
+        e.preventDefault();
+        setDrawer(false);
+        setSearchOpen(true);
       }
     };
     window.addEventListener("keydown", handle);
@@ -85,14 +142,34 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const workspaceRef = useRef<HTMLDivElement>(null);
   const drawerToggle = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  useEffect(()=>{
-    function travel(){const next=pageAt(window.location.hash);if(next===viewScope.current.page)return;
-      navigationSerial.current++;setSearchOpen(false);setDrawer(false);setSelected(null);setNotifications(false);setError("");setPage(next);
-      requestAnimationFrame(()=>mainRef.current?.focus());}
-    window.addEventListener("popstate",travel);window.addEventListener("hashchange",travel);
-    return ()=>{window.removeEventListener("popstate",travel);window.removeEventListener("hashchange",travel);};
-  },[]);
-  function show(page:Page){pushView(page);setPage(page);}
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [page]);
+  useEffect(() => {
+    function travel() {
+      const next = pageAt(window.location.hash);
+      if (next === viewScope.current.page) return;
+      navigationSerial.current++;
+      setSearchOpen(false);
+      setDrawer(false);
+      setSelected(null);
+      setNotifications(false);
+      setError("");
+      setSettingsEntry(null);
+      setPage(next);
+      requestAnimationFrame(() => mainRef.current?.focus());
+    }
+    window.addEventListener("popstate", travel);
+    window.addEventListener("hashchange", travel);
+    return () => {
+      window.removeEventListener("popstate", travel);
+      window.removeEventListener("hashchange", travel);
+    };
+  }, []);
+  function show(page: Page) {
+    pushView(page);
+    setPage(page);
+  }
   const focusMainAfterMenu = useRef(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -101,22 +178,27 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     if (workspace) workspace.inert = true;
     drawerClose.current?.focus();
     const desktop = window.matchMedia("(min-width: 960px)");
-    const closeOnResize = () => { if (desktop.matches) setDrawer(false); };
+    const closeOnResize = () => {
+      if (desktop.matches) setDrawer(false);
+    };
     desktop.addEventListener("change", closeOnResize);
     return () => {
       desktop.removeEventListener("change", closeOnResize);
       if (workspace) workspace.inert = false;
       requestAnimationFrame(() => {
-        const target = focusMainAfterMenu.current ? mainRef.current : drawerToggle.current;
+        const target = focusMainAfterMenu.current
+          ? mainRef.current
+          : drawerToggle.current;
         focusMainAfterMenu.current = false;
         target?.focus();
       });
     };
   }, [drawer]);
-  const lastNotification = useRef(0);
+  const lastNotification = useRef<number | null>(null);
   const latest = useRef(0);
   async function refresh() {
-    const owner={token,conversation,selected,page};if (!token||!sameRequest(owner)) return;
+    const owner = { token, conversation, selected, page };
+    if (!token || !sameRequest(owner)) return;
     const n = ++latest.current;
     try {
       const data = await api<Snapshot>(
@@ -126,55 +208,91 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           (selected ? "&task=" + encodeURIComponent(selected) : ""),
       );
       if (n === latest.current && sameRequest(owner)) {
-        if (
-          data.settings.notifications &&
-          lastNotification.current &&
-          "Notification" in window &&
-          Notification.permission === "granted"
-        )
-          for (const n of data.notifications.filter(
-            (n) => n.id > lastNotification.current,
-          ))
-            try{new Notification("Syntropic", { body: n.text, tag: String(n.id) });}catch{/* The in-app inbox remains authoritative. */}
-        lastNotification.current = Math.max(
+        lastNotification.current = observeInbox(
           lastNotification.current,
-          ...data.notifications.map((n) => n.id),
+          data.notifications,
+          data.settings.notifications &&
+            "Notification" in window &&
+            Notification.permission === "granted",
+          (item) => {
+            new Notification("Syntropic", {
+              body: item.text,
+              tag: String(item.id),
+            });
+          },
         );
-        setS(previous=>previous&&(previous.registry.observed_at||0)>(data.registry.observed_at||0)?{...data,registry:previous.registry}:data);
-        setRepo((current) => current === "__project_alias__" || data.resources.repositories.includes(current)
-          ? current
-          : (data.resources.repositories[0] || ""));
+        setS((previous) =>
+          previous &&
+          (previous.registry.observed_at || 0) >
+            (data.registry.observed_at || 0)
+            ? { ...data, registry: previous.registry }
+            : data,
+        );
+        setRepo((current) =>
+          current === "__project_alias__" ||
+          data.resources.repositories.includes(current)
+            ? current
+            : data.resources.repositories[0] || "",
+        );
         setConnectionError("");
       }
     } catch (e) {
-      if(n!==latest.current||!sameRequest(owner))return;
-      if(e instanceof ApiError && e.status===401){disconnect("Your session expired. Reconnect with your current service token.");return;}
+      if (n !== latest.current || !sameRequest(owner)) return;
+      if (e instanceof ApiError && e.status === 401) {
+        disconnect(
+          "Your session expired. Reconnect with your current service token.",
+        );
+        return;
+      }
       setConnectionError("Could not refresh the workspace. Reconnecting…");
     }
   }
   useEffect(() => {
-    let stopped=false,id:number|undefined;
-    async function poll(){await refresh();if(!stopped)id=window.setTimeout(poll,2500);}
-    void poll();
-    return ()=>{stopped=true;window.clearTimeout(id);latest.current++;};
-  }, [token, conversation, selected]);
-  async function refreshInventory(){
-    const owner=viewScope.current.token;
-    let registry=await api<Snapshot["registry"]>(token,"/api/models?refresh=1");
-    if(!Array.isArray(registry?.runtimes)){
-      // Compatible older endpoints may acknowledge discovery without returning the inventory.
-      registry=(await api<Snapshot>(token,"/api/state")).registry;
-      if(!Array.isArray(registry?.runtimes))throw Error("The workspace did not return a current model inventory.");
+    let stopped = false,
+      id: number | undefined;
+    async function poll() {
+      await refresh();
+      if (!stopped) id = window.setTimeout(poll, 2500);
     }
-    if(owner===viewScope.current.token)setS(current=>current?{...current,registry}:current);
+    void poll();
+    return () => {
+      stopped = true;
+      window.clearTimeout(id);
+      latest.current++;
+    };
+  }, [token, conversation, selected]);
+  async function refreshInventory() {
+    const owner = viewScope.current.token;
+    let registry = await api<Snapshot["registry"]>(
+      token,
+      "/api/models?refresh=1",
+    );
+    if (!Array.isArray(registry?.runtimes)) {
+      // Compatible older endpoints may acknowledge discovery without returning the inventory.
+      registry = (await api<Snapshot>(token, "/api/state")).registry;
+      if (!Array.isArray(registry?.runtimes))
+        throw Error("The workspace did not return a current model inventory.");
+    }
+    if (owner === viewScope.current.token)
+      setS((current) => (current ? { ...current, registry } : current));
   }
-  function navigate(next:Page) {
+  function navigate(next: Page) {
+    setSettingsEntry(null);
     navigationSerial.current++;
-    if(drawer)focusMainAfterMenu.current=true;setDrawer(false);show(next);
+    if (drawer) focusMainAfterMenu.current = true;
+    setDrawer(false);
+    show(next);
   }
-  function choose(id: string, restoredDraft?:string) {
-    if(id!==viewScope.current.conversation)setRevision(null);
-    if(id!==viewScope.current.conversation||restoredDraft!==undefined){draftSerial.current++;setPrompt(restoredDraft??draftByThread.current.get(id)??"");}
+  function openConfiguration(section: ConfigurationSection) {
+    navigate("Settings");
+    setSettingsEntry(section);
+  }
+  function choose(id: string, restoredDraft?: string) {
+    if (id !== viewScope.current.conversation) setRevision(null);
+    if (id !== viewScope.current.conversation || restoredDraft !== undefined) {
+      draftSerial.current++;
+      setPrompt(restoredDraft ?? draftByThread.current.get(id) ?? "");
+    }
     navigationSerial.current++;
     if (!id) {
       chooseIntent("ask");
@@ -182,16 +300,19 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     setConversation(id);
     if (drawer) focusMainAfterMenu.current = true;
     localStorage.setItem("pawConversation", id);
-    show("Chat");setDrawer(false);
+    show("Chat");
+    setDrawer(false);
   }
   async function action(path: string, data: unknown) {
-    const owner={...viewScope.current};setError("");
+    const owner = { ...viewScope.current };
+    setError("");
     try {
       const out = await api<unknown>(token, path, data);
       await refresh();
       return out;
     } catch (e) {
-      if(sameRequest(owner)&&owner.page===viewScope.current.page)setError(String(e));
+      if (sameRequest(owner) && owner.page === viewScope.current.page)
+        setError(String(e));
     }
   }
   const tasks = [
@@ -202,30 +323,75 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
       (t) => !["done", "archived", "cancelled"].includes(t.status),
     ),
     task = tasks.find((t) => t.id === selected);
-  const attention=active.filter(needsAttention);
-  const conversations=[...(s?.conversations||[]),...olderConversations.filter(c=>!s?.conversations.some(x=>x.id===c.id))];
-  const unread=s ? s.notification_unread_total ?? s.notifications.filter(n=>n.seen===0||n.seen===false).length : undefined;
-  const windowOffset=nextOffset===undefined ? s?.task_next_offset===undefined ? (s&&s.task_total>100?100:null) : s.task_next_offset : nextOffset;
-  const revisionTarget=revision?.conversation===conversation?revision:null;
-  const revisionCurrent=revisionTarget?tasks.find(t=>t.id===revisionTarget.id):undefined;
-  const revisionFresh=!!revisionTarget&&revisionCurrent?.status==="triage"&&revisionCurrent.revision===revisionTarget.revision;
-  function enterTaskThread(t:Task){
-    choose(t.conversation);setSelected(null);
-    if(t.status==="triage"){
-      chooseIntent("task");setAdditionalRepos([]);if(t.repo)setRepo(t.repo);
-      setRevision({id:t.id,conversation:t.conversation,repo:t.repo||"",title:t.title,revision:t.revision,workflow:t.route.workflow||"single"});
-      requestAnimationFrame(()=>inputRef.current?.focus());
+  const attention = active.filter(needsAttention);
+  const conversations = [
+    ...(s?.conversations || []),
+    ...olderConversations.filter(
+      (c) => !s?.conversations.some((x) => x.id === c.id),
+    ),
+  ];
+  const unread = s
+    ? (s.notification_unread_total ??
+      s.notifications.filter((n) => n.seen === 0 || n.seen === false).length)
+    : undefined;
+  const windowOffset =
+    nextOffset === undefined
+      ? s?.task_next_offset === undefined
+        ? s && s.task_total > 100
+          ? 100
+          : null
+        : s.task_next_offset
+      : nextOffset;
+  const revisionTarget =
+    revision?.conversation === conversation ? revision : null;
+  const revisionCurrent = revisionTarget
+    ? tasks.find((t) => t.id === revisionTarget.id)
+    : undefined;
+  const revisionFresh =
+    !!revisionTarget &&
+    revisionCurrent?.status === "triage" &&
+    revisionCurrent.revision === revisionTarget.revision;
+  function enterTaskThread(t: Task) {
+    choose(t.conversation);
+    setSelected(null);
+    if (t.status === "triage") {
+      chooseIntent("task");
+      setAdditionalRepos([]);
+      if (t.repo) setRepo(t.repo);
+      setRevision({
+        id: t.id,
+        conversation: t.conversation,
+        repo: t.repo || "",
+        title: t.title,
+        revision: t.revision,
+        workflow: t.route.workflow || "single",
+      });
+      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }
-  function openTask(id:string){navigationSerial.current++;setSelected(id);setDrawer(false);setError("");}
-  const notice=error||connectionError;
-  function card(t:Task){return <TaskCard key={t.id} task={t} onOpen={openTask}/>;}
+  function openTask(id: string) {
+    navigationSerial.current++;
+    setSelected(id);
+    setDrawer(false);
+    setError("");
+  }
+  const notice = error || connectionError;
+  function card(t: Task) {
+    return <TaskCard key={t.id} task={t} onOpen={openTask} />;
+  }
   const pendingReply = useRef<AbortController | null>(null);
-  useEffect(()=>()=>{pendingReply.current?.abort();historySerial.current++;},[]);
+  useEffect(
+    () => () => {
+      pendingReply.current?.abort();
+      historySerial.current++;
+    },
+    [],
+  );
   function stopWaiting() {
     pendingReply.current?.abort();
     pendingReply.current = null;
-    setBusy(false);setSubmission(null);
+    setBusy(false);
+    setSubmission(null);
     setLive("");
     setError("Stopped waiting. Check Chat or Tasks before sending again.");
     void refresh();
@@ -233,14 +399,25 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
 
   async function send() {
     if (!canSend || pendingReply.current) return;
-    const controller = new AbortController(), dispatch=navigationSerial.current, draft=draftSerial.current;
-    const submitted=prompt, source=conversation;
+    const controller = new AbortController(),
+      dispatch = navigationSerial.current,
+      draft = draftSerial.current;
+    const submitted = prompt,
+      source = conversation;
     pendingReply.current = controller;
-    setBusy(true);setSubmission({owner:source,text:submitted});
-    setLive(multiProjectRepos.length ? "Creating repository tasks…" : "Selecting a compatible runtime…");
+    setBusy(true);
+    setSubmission({ owner: source, text: submitted });
+    setLive(
+      multiProjectRepos.length
+        ? "Creating repository tasks…"
+        : "Selecting a compatible runtime…",
+    );
     projectPicker.current?.removeAttribute("open");
     setError("");
-    const selectedProjects = intent === "task" && multiProjectRepos.length ? [repo, ...multiProjectRepos] : undefined;
+    const selectedProjects =
+      intent === "task" && multiProjectRepos.length
+        ? [repo, ...multiProjectRepos]
+        : undefined;
     let received = false,
       output = "";
     try {
@@ -249,21 +426,38 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
         {
           text: prompt,
           conversation: conversation || null,
-          ...(revisionTarget?{
-            task_id:revisionTarget.id,expected_revision:revisionTarget.revision,
-            repo:revisionTarget.repo,workflow:revisionTarget.workflow,
-          }:{
-          repo: intent === "ask" ? "" : repo,
-          projects: selectedProjects,
-          project_dependencies: selectedProjects && Object.fromEntries(Object.entries(projectDependencies)
-            .filter(([project, upstream]) => selectedProjects.includes(project) && selectedProjects.includes(upstream))),
-          project_instructions: selectedProjects && Object.fromEntries(Object.entries(projectInstructions)
-            .filter(([project, note]) => selectedProjects.includes(project) && note.trim())),
-          workflow: intent === "ask" ? "ask" : workflow,
-          override: model ? route + "|" + model : route,
-          reasoning_effort: selectedEffort || undefined,
-          fast_mode: canFast && fast,
-          }),
+          ...(revisionTarget
+            ? {
+                task_id: revisionTarget.id,
+                expected_revision: revisionTarget.revision,
+                repo: revisionTarget.repo,
+                workflow: revisionTarget.workflow,
+              }
+            : {
+                repo: intent === "ask" ? "" : repo,
+                projects: selectedProjects,
+                project_dependencies:
+                  selectedProjects &&
+                  Object.fromEntries(
+                    Object.entries(projectDependencies).filter(
+                      ([project, upstream]) =>
+                        selectedProjects.includes(project) &&
+                        selectedProjects.includes(upstream),
+                    ),
+                  ),
+                project_instructions:
+                  selectedProjects &&
+                  Object.fromEntries(
+                    Object.entries(projectInstructions).filter(
+                      ([project, note]) =>
+                        selectedProjects.includes(project) && note.trim(),
+                    ),
+                  ),
+                workflow: intent === "ask" ? "ask" : workflow,
+                override: model ? route + "|" + model : route,
+                reasoning_effort: selectedEffort || undefined,
+                fast_mode: canFast && fast,
+              }),
         },
         (e) => {
           if (controller.signal.aborted) return;
@@ -274,14 +468,28 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           if (e.type === "error") throw Error(e.error);
           if (e.type === "result") {
             received = true;
-            if(revisionTarget)setRevision(current=>current?.id===revisionTarget.id&&current.revision===revisionTarget.revision?null:current);
-            if(dispatch===navigationSerial.current&&viewScope.current.page==="Chat"&&source===viewScope.current.conversation){
-              const latestDraft=draftByThread.current.get(source)||"";
-              const keep=draft===draftSerial.current&&latestDraft===submitted?"":latestDraft;
-              if(source!==e.data.conversation)draftByThread.current.delete(source);
-              draftByThread.current.set(e.data.conversation,keep);
+            if (revisionTarget)
+              setRevision((current) =>
+                current?.id === revisionTarget.id &&
+                current.revision === revisionTarget.revision
+                  ? null
+                  : current,
+              );
+            if (
+              dispatch === navigationSerial.current &&
+              viewScope.current.page === "Chat" &&
+              source === viewScope.current.conversation
+            ) {
+              const latestDraft = draftByThread.current.get(source) || "";
+              const keep =
+                draft === draftSerial.current && latestDraft === submitted
+                  ? ""
+                  : latestDraft;
+              if (source !== e.data.conversation)
+                draftByThread.current.delete(source);
+              draftByThread.current.set(e.data.conversation, keep);
               // A stream result is navigation only while its originating context still owns it.
-              choose(e.data.conversation,keep);
+              choose(e.data.conversation, keep);
             }
           }
         },
@@ -292,72 +500,157 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           "Connection closed before final result. Check history before retrying.",
         );
     } catch (e) {
-      if (pendingReply.current === controller&&dispatch===navigationSerial.current) setError(String(e));
+      if (
+        pendingReply.current === controller &&
+        dispatch === navigationSerial.current
+      )
+        setError(String(e));
     } finally {
       if (pendingReply.current === controller) {
         pendingReply.current = null;
-        setBusy(false);setSubmission(null);
+        setBusy(false);
+        setSubmission(null);
         setLive("");
         await refresh();
       }
     }
   }
-  const linkedMessages=new Set<string>();
-  function newDraft(kind:"ask"|"task",example?:string){
-    choose("");setRevision(null);chooseIntent(kind);
-    if(example&&!(draftByThread.current.get("")||"").trim()){draftByThread.current.set("",example);setPrompt(example);draftSerial.current++;}
-    requestAnimationFrame(()=>inputRef.current?.focus());
+  const linkedMessages = new Set<string>();
+  function newDraft(kind: "ask" | "task", example?: string) {
+    choose("");
+    setRevision(null);
+    chooseIntent(kind);
+    if (example && !(draftByThread.current.get("") || "").trim()) {
+      draftByThread.current.set("", example);
+      setPrompt(example);
+      draftSerial.current++;
+    }
+    requestAnimationFrame(() => inputRef.current?.focus());
   }
-  async function loadMoreTasks(){
-    if(windowOffset==null||historyBusy)return;
-    const serial=++historySerial.current;setHistoryBusy(true);setError("");
-    try{const page=await api<Snapshot>(token,"/api/state?offset="+windowOffset);
-      if(serial!==historySerial.current)return;
-      setHistory(old=>[...new Map([...old,...page.tasks].map(t=>[t.id,t])).values()]);
-      setNextOffset(page.task_next_offset===undefined?(windowOffset+100<page.task_total?windowOffset+100:null):page.task_next_offset);
-    }catch(e){if(serial===historySerial.current)setError(String(e));}finally{if(serial===historySerial.current)setHistoryBusy(false);}
+  async function loadMoreTasks() {
+    if (windowOffset == null || historyBusy) return;
+    const serial = ++historySerial.current;
+    setHistoryBusy(true);
+    setError("");
+    try {
+      const page = await api<Snapshot>(
+        token,
+        "/api/state?offset=" + windowOffset,
+      );
+      if (serial !== historySerial.current) return;
+      setHistory((old) => [
+        ...new Map([...old, ...page.tasks].map((t) => [t.id, t])).values(),
+      ]);
+      setNextOffset(
+        page.task_next_offset === undefined
+          ? windowOffset + 100 < page.task_total
+            ? windowOffset + 100
+            : null
+          : page.task_next_offset,
+      );
+    } catch (e) {
+      if (serial === historySerial.current) setError(String(e));
+    } finally {
+      if (serial === historySerial.current) setHistoryBusy(false);
+    }
   }
-  const relatedTasks = task ? tasks.filter((t) =>
-    t.parent_id === task.id || task.dependencies.includes(t.id) || task.route.upstream_task === t.id,
-  ) : [];
+  const relatedTasks = task
+    ? tasks.filter(
+        (t) =>
+          t.parent_id === task.id ||
+          task.dependencies.includes(t.id) ||
+          task.route.upstream_task === t.id,
+      )
+    : [];
   const activityOpen = page === "Chat" && showActivity;
-  const replyHere=busy&&submission?.owner===conversation;
-  const chatStart = page === "Chat" && !conversation && !replyHere && !activityOpen;
-  const chatMessages = s?.conversation === conversation ? s?.messages ?? [] : [];
-  const nativeRoutes = ["codex-chatgpt", "claude-subscription", "glm-coding-plan"];
-  const providers = (s?.registry.providers || []).filter((p) => p.enabled).map((p) => "provider:" + p.id);
-  const routes = intent === "ask" ? [
-    "auto", "local-only",
-    ...(s?.registry.runtimes.filter((r) => ["ollama", "lmstudio"].includes(r.harness)).map((r) => r.id) || []),
-    ...nativeRoutes, ...providers,
-  ] : workflow === "local" ? ["dsh-local"] : [
-    ...nativeRoutes, ...(workflow === "answer" ? providers : []),
+  const replyHere = busy && submission?.owner === conversation;
+  const chatStart =
+    page === "Chat" && !conversation && !replyHere && !activityOpen;
+  const chatMessages =
+    s?.conversation === conversation ? (s?.messages ?? []) : [];
+  const nativeRoutes = [
+    "codex-chatgpt",
+    "claude-subscription",
+    "glm-coding-plan",
   ];
-  const provider = s?.registry.providers?.find((p) => "provider:" + p.id === route);
+  const providers = (s?.registry.providers || [])
+    .filter((p) => p.enabled)
+    .map((p) => "provider:" + p.id);
+  const routes =
+    intent === "ask"
+      ? [
+          "auto",
+          "local-only",
+          ...(s?.registry.runtimes
+            .filter((r) => ["ollama", "lmstudio"].includes(r.harness))
+            .map((r) => r.id) || []),
+          ...nativeRoutes,
+          ...providers,
+        ]
+      : workflow === "local"
+        ? ["dsh-local"]
+        : [...nativeRoutes, ...(workflow === "answer" ? providers : [])];
+  const provider = s?.registry.providers?.find(
+    (p) => "provider:" + p.id === route,
+  );
   const supportsModelOverride = nativeRoutes.includes(route);
   const runtime = s?.registry.runtimes.find((item) => item.id === route);
-  const configuredModel = runtime?.default_model !== undefined
-    ? runtime.default_model || "" : runtime?.models?.[0] || runtime?.model || "";
-  const chooseModel = !model && (route.startsWith("provider:") || (supportsModelOverride && !configuredModel));
+  const configuredModel =
+    runtime?.default_model !== undefined
+      ? runtime.default_model || ""
+      : runtime?.models?.[0] || runtime?.model || "";
+  const chooseModel =
+    !model &&
+    (route.startsWith("provider:") ||
+      (supportsModelOverride && !configuredModel));
   const activeModel = model || configuredModel;
-  const providerSettings = provider && s?.settings.orchestration?.providers[provider.id];
-  const providerEfforts = providerSettings?.type === "openai" ||
-    (providerSettings?.type === "openai-compatible" && providerSettings.reasoning_parameter === "reasoning_effort")
-    ? providerSettings.reasoning_efforts_by_model?.[model] : undefined;
-  const availableEfforts = runtime?.reasoning_efforts_by_model?.[activeModel] || providerEfforts || [];
+  const providerSettings =
+    provider && s?.settings.orchestration?.providers[provider.id];
+  const providerEfforts =
+    providerSettings?.type === "openai" ||
+    (providerSettings?.type === "openai-compatible" &&
+      providerSettings.reasoning_parameter === "reasoning_effort")
+      ? providerSettings.reasoning_efforts_by_model?.[model]
+      : undefined;
+  const availableEfforts =
+    runtime?.reasoning_efforts_by_model?.[activeModel] || providerEfforts || [];
   const selectedEffort = availableEfforts.includes(effort) ? effort : "";
   const workerRole = s?.settings.orchestration?.roles.worker;
-  const savedEffort = workerRole?.runtime === route && workerRole.model === activeModel
-    ? workerRole.reasoning_effort : undefined;
-  const defaultEffort = savedEffort || (activeModel === configuredModel ? runtime?.reasoning_effort : undefined)
-    || runtime?.default_efforts_by_model?.[activeModel];
-  const effortLabel = selectedEffort || (defaultEffort && availableEfforts.includes(defaultEffort) ? defaultEffort : "");
+  const savedEffort =
+    workerRole?.runtime === route && workerRole.model === activeModel
+      ? workerRole.reasoning_effort
+      : undefined;
+  const defaultEffort =
+    savedEffort ||
+    (activeModel === configuredModel ? runtime?.reasoning_effort : undefined) ||
+    runtime?.default_efforts_by_model?.[activeModel];
+  const effortLabel =
+    selectedEffort ||
+    (defaultEffort && availableEfforts.includes(defaultEffort)
+      ? defaultEffort
+      : "");
   const canFast = !!runtime?.fast_models?.includes(activeModel);
   const effortControl = () => (
-    <EffortControl levels={availableEfforts} value={effortLabel} hasDefault={!defaultEffort || !availableEfforts.includes(defaultEffort)} fast={fast && canFast}
-      canFast={canFast} onChange={setEffort} onFast={setFast} />
+    <EffortControl
+      levels={availableEfforts}
+      value={effortLabel}
+      hasDefault={!defaultEffort || !availableEfforts.includes(defaultEffort)}
+      fast={fast && canFast}
+      canFast={canFast}
+      onChange={setEffort}
+      onFast={setFast}
+    />
   );
-  const modelLabel = model || configuredModel || (chooseModel ? "Choose model" : route === "auto" ? "Auto model" : route === "local-only" ? "Local only" : "Model");
+  const modelLabel =
+    model ||
+    configuredModel ||
+    (chooseModel
+      ? "Choose model"
+      : route === "auto"
+        ? "Auto model"
+        : route === "local-only"
+          ? "Local only"
+          : "Model");
   function changeRuntime(next: string) {
     setRoute(next);
     setModel("");
@@ -367,43 +660,145 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   }
   function chooseIntent(next: "ask" | "task") {
     setIntent(next);
-    changeRuntime(next === "ask" ? "auto" : workflow === "local" ? "dsh-local" : "codex-chatgpt");
+    changeRuntime(
+      next === "ask"
+        ? "auto"
+        : workflow === "local"
+          ? "dsh-local"
+          : "codex-chatgpt",
+    );
   }
-  const runtimeName = (id: string) => s?.registry.runtimes.find((runtime) => runtime.id === id)?.name
-    || s?.registry.providers?.find((p) => "provider:" + p.id === id)?.name
-    || ({ auto: "Automatic routing", "local-only": "Local only", "codex-chatgpt": "Codex CLI" } as Record<string, string>)[id]
-    || id;
+  const runtimeName = (id: string) =>
+    s?.registry.runtimes.find((runtime) => runtime.id === id)?.name ||
+    s?.registry.providers?.find((p) => "provider:" + p.id === id)?.name ||
+    (
+      {
+        auto: "Automatic routing",
+        "local-only": "Local only",
+        "codex-chatgpt": "Codex CLI",
+      } as Record<string, string>
+    )[id] ||
+    id;
   const repositories = s?.resources.repositories ?? [];
   const projectPicker = useRef<HTMLDetailsElement>(null);
-  const canAddProjects = (workflow === "single" || workflow === "team") && repositories.includes(repo) && repositories.length > 1;
-  const multiProjectRepos = canAddProjects ? repositories.filter((name) => name !== repo && additionalRepos.includes(name)) : [];
-  const canSend = Boolean(s && !busy && prompt.trim() && (revisionTarget?revisionFresh:!chooseModel&&(intent==="ask"||repo)));
+  const canAddProjects =
+    (workflow === "single" || workflow === "team") &&
+    repositories.includes(repo) &&
+    repositories.length > 1;
+  const multiProjectRepos = canAddProjects
+    ? repositories.filter(
+        (name) => name !== repo && additionalRepos.includes(name),
+      )
+    : [];
+  const canSend = Boolean(
+    s &&
+    !busy &&
+    prompt.trim() &&
+    (revisionTarget
+      ? revisionFresh
+      : !chooseModel && (intent === "ask" || repo)),
+  );
   return (
     <>
       <div className={drawer ? "shell sidebar-open" : "shell"}>
-        <Sidebar drawer={drawer} closeRef={drawerClose} onClose={()=>setDrawer(false)} page={page} navigate={navigate}
-          onNew={()=>newDraft("ask")} attention={attention} allAttention={()=>{taskFilters.filterBy("attention");taskFilters.edit("");navigate("Tasks");}} openTask={openTask} conversations={conversations} choose={choose}
-          active={conversation} loading={!s} more={s&&s.conversation_total>conversations.length?<Button onClick={async()=>{
-            try{const older=await api<Snapshot["conversations"]>(token,"/api/conversations?offset="+conversations.length);
-              setOlderConversations(old=>[...new Map([...old,...older].map(c=>[c.id,c])).values()]);
-            }catch(e){setError(String(e));}
-          }}>Older conversations</Button>:null}/>
-        <div className={["workspace", activityOpen && "activity-open", chatStart && "chat-start"].filter(Boolean).join(" ")} ref={workspaceRef}>
-          <Topbar toggleRef={drawerToggle} drawer={drawer} toggle={()=>setDrawer(!drawer)} page={page}
-            conversationTitle={conversation?conversations.find(c=>c.id===conversation)?.title||"Conversation":"New conversation"} worker={connectionError?undefined:s?.worker.online}
-            showActivity={showActivity} onActivity={()=>setShowActivity(!showActivity)} onSearch={()=>setSearchOpen(true)}
-            unread={unread} onInbox={()=>setNotifications(true)}/>
+        <Sidebar
+          drawer={drawer}
+          closeRef={drawerClose}
+          onClose={() => setDrawer(false)}
+          page={page}
+          navigate={navigate}
+          onNew={() => newDraft("ask")}
+          attention={attention}
+          allAttention={() => {
+            taskFilters.filterBy("attention");
+            taskFilters.edit("");
+            navigate("Tasks");
+          }}
+          openTask={openTask}
+          conversations={conversations}
+          choose={choose}
+          active={conversation}
+          loading={!s}
+          more={
+            s && s.conversation_total > conversations.length ? (
+              <Button
+                onClick={async () => {
+                  try {
+                    const older = await api<Snapshot["conversations"]>(
+                      token,
+                      "/api/conversations?offset=" + conversations.length,
+                    );
+                    setOlderConversations((old) => [
+                      ...new Map(
+                        [...old, ...older].map((c) => [c.id, c]),
+                      ).values(),
+                    ]);
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                Older conversations
+              </Button>
+            ) : null
+          }
+        />
+        <div
+          className={[
+            "workspace",
+            activityOpen && "activity-open",
+            chatStart && "chat-start",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          ref={workspaceRef}
+        >
+          <Topbar
+            toggleRef={drawerToggle}
+            drawer={drawer}
+            toggle={() => setDrawer(!drawer)}
+            page={page}
+            conversationTitle={
+              conversation
+                ? conversations.find((c) => c.id === conversation)?.title ||
+                  "Conversation"
+                : "New conversation"
+            }
+            worker={connectionError ? undefined : s?.worker.online}
+            showActivity={showActivity}
+            onActivity={() => setShowActivity(!showActivity)}
+            onSearch={() => setSearchOpen(true)}
+            unread={unread}
+            onInbox={() => setNotifications(true)}
+          />
           {notice && token && !task && !notifications && (
             <p role="alert" className="notice">
               {notice}
             </p>
           )}
-          <main id="main" ref={mainRef} tabIndex={-1} className={page === "Chat" ? "chat-main" : page === "Tasks" ? "tasks-main" : "settings-main"}>
+          <main
+            id="main"
+            ref={mainRef}
+            tabIndex={-1}
+            className={
+              page === "Chat"
+                ? "chat-main"
+                : page === "Tasks"
+                  ? "tasks-main"
+                  : "settings-main"
+            }
+          >
             {page === "Chat" && showActivity && (
               <AgentActivity
-                tasks={tasks.filter((task) => task.conversation === conversation)}
-                calls={s?.conversation === conversation ? s?.agent_calls ?? [] : []}
-                messages={s?.conversation === conversation ? s?.messages ?? [] : []}
+                tasks={tasks.filter(
+                  (task) => task.conversation === conversation,
+                )}
+                calls={
+                  s?.conversation === conversation ? (s?.agent_calls ?? []) : []
+                }
+                messages={
+                  s?.conversation === conversation ? (s?.messages ?? []) : []
+                }
                 busy={replyHere}
                 openTask={openTask}
               />
@@ -411,7 +806,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
             {page === "Chat" && (
               <div className="chat-stream">
                 {!conversation && !replyHere && (
-                  <ChatWelcome intent={intent} start={newDraft}/>
+                  <ChatWelcome intent={intent} start={newDraft} />
                 )}
                 {chatMessages.map((m) => {
                   let meta: Record<string, unknown> = {};
@@ -419,17 +814,34 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                     meta = JSON.parse(m.meta || "{}");
                   } catch {}
                   if (meta.project_request === true) return null;
-                  const messageRepo = m.task_id ? tasks.find((task) => task.id === m.task_id && task.route.multi_project)?.repo : undefined;
-                  const candidates = Array.isArray(meta.task_ids) ? meta.task_ids : [m.task_id];
-                  const links = m.role === "assistant" ? candidates.flatMap((id) => {
-                    if (typeof id !== "string" || linkedMessages.has(id)) return [];
-                    const task = tasks.find((item) => item.id === id);
-                    if (task) linkedMessages.add(task.id);
-                    return task ? [task] : [];
-                  }) : [];
+                  const messageRepo = m.task_id
+                    ? tasks.find(
+                        (task) =>
+                          task.id === m.task_id && task.route.multi_project,
+                      )?.repo
+                    : undefined;
+                  const candidates = Array.isArray(meta.task_ids)
+                    ? meta.task_ids
+                    : [m.task_id];
+                  const links =
+                    m.role === "assistant"
+                      ? candidates.flatMap((id) => {
+                          if (typeof id !== "string" || linkedMessages.has(id))
+                            return [];
+                          const task = tasks.find((item) => item.id === id);
+                          if (task) linkedMessages.add(task.id);
+                          return task ? [task] : [];
+                        })
+                      : [];
                   return (
                     <article key={m.id} className={"chat-message " + m.role}>
-                      <span className="message-role">{m.role === "user" ? "You" : messageRepo ? "Syntropic · " + messageRepo : "Syntropic"}</span>
+                      <span className="message-role">
+                        {m.role === "user"
+                          ? "You"
+                          : messageRepo
+                            ? "Syntropic · " + messageRepo
+                            : "Syntropic"}
+                      </span>
                       <div className="message-body">
                         {meta.verification &&
                         typeof meta.verification === "object" &&
@@ -466,17 +878,58 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   );
                 })}
                 {replyHere && (
-                  <article className="pending-message" aria-live="polite" aria-label="Pending reply">
+                  <article
+                    className="pending-message"
+                    aria-live="polite"
+                    aria-label="Pending reply"
+                  >
                     <p>{submission.text}</p>
                     <Prose text={live} />
                   </article>
                 )}
               </div>
             )}
-            {page==="Tasks"&&<TasksView filters={taskFilters} all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
-            {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={refreshInventory} settings={()=>navigate("Settings")}/>}
-            {page==="Knowledge"&&<KnowledgeView model={knowledge} snapshot={s} token={token} action={action} open={openTask}/>}
-            {page==="Settings"&&<SettingsView snapshot={s} theme={theme} discover={refreshInventory} action={action} runtimeName={runtimeName} disconnect={()=>disconnect()}/>}
+            {page === "Tasks" && (
+              <TasksView
+                filters={taskFilters}
+                all={tasks}
+                loaded={!!s}
+                busy={historyBusy}
+                more={
+                  windowOffset != null && tasks.length < (s?.task_total ?? 0)
+                }
+                loadMore={loadMoreTasks}
+                onOpen={openTask}
+                onNew={() => newDraft("task")}
+              />
+            )}
+            {page === "Models / Harnesses" && (
+              <ModelsView
+                snapshot={s}
+                discover={refreshInventory}
+                settings={() => openConfiguration("providers")}
+              />
+            )}
+            {page === "Knowledge" && (
+              <KnowledgeView
+                model={knowledge}
+                snapshot={s}
+                token={token}
+                action={action}
+                open={openTask}
+              />
+            )}
+            {page === "Settings" && (
+              <SettingsView
+                entry={settingsEntry}
+                snapshot={s}
+                theme={theme}
+                discover={refreshInventory}
+                action={action}
+                runtimeName={runtimeName}
+                disconnect={() => disconnect()}
+              />
+            )}
           </main>
           {page === "Chat" && (
             <div className="composer-area">
@@ -487,163 +940,474 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   if (canSend) void send();
                 }}
               >
-                {busy&&!replyHere&&<small role="status" className="pending-other">Another conversation is waiting for a reply. You can draft here in the meantime.</small>}
+                {busy && !replyHere && (
+                  <small role="status" className="pending-other">
+                    Another conversation is waiting for a reply. You can draft
+                    here in the meantime.
+                  </small>
+                )}
                 <label className="sr-only" htmlFor="prompt">
                   Message
                 </label>
                 <textarea
-                  id="prompt" ref={inputRef}
-                  placeholder={intent === "ask" ? "Ask Syntropic…" : "Describe a task for the worker…"}
+                  id="prompt"
+                  ref={inputRef}
+                  placeholder={
+                    intent === "ask"
+                      ? "Ask Syntropic…"
+                      : "Describe a task for the worker…"
+                  }
                   value={prompt}
                   maxLength={12000}
-                  onChange={(e)=>{draftSerial.current++;draftByThread.current.set(conversation,e.target.value);setPrompt(e.target.value);}}
+                  onChange={(e) => {
+                    draftSerial.current++;
+                    draftByThread.current.set(conversation, e.target.value);
+                    setPrompt(e.target.value);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                    if (
+                      e.key === "Enter" &&
+                      (e.metaKey || e.ctrlKey) &&
+                      !e.nativeEvent.isComposing
+                    ) {
                       e.preventDefault();
                       if (canSend) e.currentTarget.form?.requestSubmit();
                     }
                   }}
                   required
                 />
-                {revisionTarget&&<section className="revision-context" aria-label="Revision target"><span className="icon-tile"><Icon name="branch"/></span><div><small>Revising task · {revisionTarget.repo} · revision {revisionTarget.revision}</small><strong>{revisionTarget.title}</strong>
-                  <small>{revisionFresh?"This updates the existing task and keeps its route and worktree.":"The task changed. Open its current state before submitting."}</small></div>
-                  <Button variant="outline" disabled={busy} size="sm" onClick={()=>setRevision(null)}>Leave revision</Button></section>}
-                {!revisionTarget&&(intent==="task"||route!=="auto"||effortLabel)&&<div className="request-context" aria-label="Current request options">
-                  {intent==="task"&&<span><Icon name="repo" size={12}/>{repo==="__project_alias__"?"Match project to request":repo||"No repository configured"}</span>}
-                  <span><Icon name="models" size={12}/>{modelLabel}</span>{effortLabel&&<span><Icon name="pulse" size={12}/>{effortName(effortLabel)} effort{fast&&canFast?" · Fast":""}</span>}
-                </div>}
+                {revisionTarget && (
+                  <section
+                    className="revision-context"
+                    aria-label="Revision target"
+                  >
+                    <span className="icon-tile">
+                      <Icon name="branch" />
+                    </span>
+                    <div>
+                      <small>
+                        Revising task · {revisionTarget.repo} · revision{" "}
+                        {revisionTarget.revision}
+                      </small>
+                      <strong>{revisionTarget.title}</strong>
+                      <small>
+                        {revisionFresh
+                          ? "This updates the existing task and keeps its route and worktree."
+                          : "The task changed. Open its current state before submitting."}
+                      </small>
+                    </div>
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      size="sm"
+                      onClick={() => setRevision(null)}
+                    >
+                      Leave revision
+                    </Button>
+                  </section>
+                )}
+                {!revisionTarget && (
+                  <RequestContext
+                    intent={intent}
+                    projects={
+                      repo === "__project_alias__"
+                        ? ["Match project to request"]
+                        : [repo, ...multiProjectRepos].filter(Boolean)
+                    }
+                    route={route}
+                    model={modelLabel}
+                    effort={effortLabel ? effortName(effortLabel) : undefined}
+                    fast={fast && canFast}
+                  />
+                )}
                 <div className="composer-footer">
-                  {!revisionTarget&&<><div className="intent-control" role="group" aria-label="Message intent">
-                    <Button aria-pressed={intent === "ask"} disabled={busy} onClick={() => chooseIntent("ask")}>Ask</Button>
-                    <Button aria-pressed={intent === "task"} disabled={busy} onClick={() => chooseIntent("task")}>Run task</Button>
-                  </div>
-                  {intent === "task" && <div className="task-choices">
-                  <label className="composer-choice">
-                    <span className="choice-label">Execution mode</span>
-                    <select aria-label="Execution mode" value={workflow} onChange={(e) => {
-                      const mode = e.target.value as keyof typeof workflowLabels;
-                      setWorkflow(mode);
-                      if (mode !== "single" && mode !== "team") setAdditionalRepos([]);
-                      changeRuntime(mode === "local" ? "dsh-local" : "codex-chatgpt");
-                    }}>
-                      {Object.entries(workflowLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                    </select>
-                  </label>
-                  <label className="composer-choice">
-                    <span className="choice-label">Repository</span>
-                    <select aria-label="Repository" value={repo} onChange={(e) => {
-                      const next = e.target.value;
-                      setRepo(next);
-                      setAdditionalRepos((selected) => next === "__project_alias__" ? [] : selected.filter((name) => name !== next));
-                    }}>
-                      <option value="__project_alias__">Match project</option>
-                      {s?.resources.repositories.map((x) => <option key={x}>{x}</option>)}
-                    </select>
-                  </label>
-                  {canAddProjects && (
-                    <ComposerPicker className="project-picker" detailsRef={projectPicker} title="Project options" summary={multiProjectRepos.length?(multiProjectRepos.length+1)+" projects":"Add projects"}>
-                      <fieldset className="model-panel project-panel">
-                        <legend className="sr-only">Additional repositories</legend>
-                        <div className="picker-identity"><small>Primary repository</small><strong>{repo}</strong></div>
-                        <p>Each project gets its own patch and approvals.</p>
-                        {repositories.filter((name) => name !== repo).map((name) => (
-                          <label key={name}>
-                            <input type="checkbox" checked={multiProjectRepos.includes(name)}
+                  {!revisionTarget && (
+                    <>
+                      <div
+                        className="intent-control"
+                        role="group"
+                        aria-label="Message intent"
+                      >
+                        <Button
+                          aria-pressed={intent === "ask"}
+                          disabled={busy}
+                          onClick={() => chooseIntent("ask")}
+                        >
+                          Ask
+                        </Button>
+                        <Button
+                          aria-pressed={intent === "task"}
+                          disabled={busy}
+                          onClick={() => chooseIntent("task")}
+                        >
+                          Run task
+                        </Button>
+                      </div>
+                      {intent === "task" && (
+                        <div className="task-choices">
+                          <label className="composer-choice">
+                            <span className="choice-label">Execution mode</span>
+                            <select
+                              aria-label="Execution mode"
+                              value={workflow}
                               onChange={(e) => {
-                                const checked = e.target.checked;
-                                setAdditionalRepos((selected) => checked ? [...selected, name] : selected.filter((item) => item !== name));
-                              }} />
-                            {name}
+                                const mode = e.target
+                                  .value as keyof typeof workflowLabels;
+                                setWorkflow(mode);
+                                if (mode !== "single" && mode !== "team")
+                                  setAdditionalRepos([]);
+                                changeRuntime(
+                                  mode === "local"
+                                    ? "dsh-local"
+                                    : "codex-chatgpt",
+                                );
+                              }}
+                            >
+                              {Object.entries(workflowLabels).map(
+                                ([id, label]) => (
+                                  <option key={id} value={id}>
+                                    {label}
+                                  </option>
+                                ),
+                              )}
+                            </select>
                           </label>
-                        ))}
-                        {multiProjectRepos.length > 0 && [repo, ...multiProjectRepos].map((project) => (
-                          <details key={project} className="project-options">
-                            <summary>Configure {project}</summary>
-                            <label>Wait for verified patch from
-                              <select aria-label={`Upstream repository for ${project}`} value={projectDependencies[project] || ""} onChange={(e) => {
-                                const upstream = e.target.value;
-                                setProjectDependencies((current) => ({ ...current, [project]: upstream }));
-                              }}>
-                                <option value="">No dependency</option>
-                                {[repo, ...multiProjectRepos].filter((upstream) => upstream !== project).map((upstream) =>
-                                  <option key={upstream} value={upstream}>{upstream}</option>)}
+                          <label className="composer-choice">
+                            <span className="choice-label">Repository</span>
+                            <select
+                              aria-label="Repository"
+                              value={repo}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setRepo(next);
+                                setAdditionalRepos((selected) =>
+                                  next === "__project_alias__"
+                                    ? []
+                                    : selected.filter((name) => name !== next),
+                                );
+                              }}
+                            >
+                              <option value="__project_alias__">
+                                Match project
+                              </option>
+                              {s?.resources.repositories.map((x) => (
+                                <option key={x}>{x}</option>
+                              ))}
+                            </select>
+                          </label>
+                          {canAddProjects && (
+                            <ComposerPicker
+                              className="project-picker"
+                              detailsRef={projectPicker}
+                              title="Project options"
+                              summary={
+                                multiProjectRepos.length
+                                  ? multiProjectRepos.length + 1 + " projects"
+                                  : "Add projects"
+                              }
+                            >
+                              <fieldset className="model-panel project-panel">
+                                <legend className="sr-only">
+                                  Additional repositories
+                                </legend>
+                                <div className="picker-identity">
+                                  <small>Primary repository</small>
+                                  <strong>{repo}</strong>
+                                </div>
+                                <p>
+                                  Each project gets its own patch and approvals.
+                                </p>
+                                {repositories
+                                  .filter((name) => name !== repo)
+                                  .map((name) => (
+                                    <label key={name}>
+                                      <input
+                                        type="checkbox"
+                                        checked={multiProjectRepos.includes(
+                                          name,
+                                        )}
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setAdditionalRepos((selected) =>
+                                            checked
+                                              ? [...selected, name]
+                                              : selected.filter(
+                                                  (item) => item !== name,
+                                                ),
+                                          );
+                                        }}
+                                      />
+                                      {name}
+                                    </label>
+                                  ))}
+                                {multiProjectRepos.length > 0 &&
+                                  [repo, ...multiProjectRepos].map(
+                                    (project) => (
+                                      <details
+                                        key={project}
+                                        className="project-options"
+                                      >
+                                        <summary>Configure {project}</summary>
+                                        <label>
+                                          Wait for verified patch from
+                                          <select
+                                            aria-label={`Upstream repository for ${project}`}
+                                            value={
+                                              projectDependencies[project] || ""
+                                            }
+                                            onChange={(e) => {
+                                              const upstream = e.target.value;
+                                              setProjectDependencies(
+                                                (current) => ({
+                                                  ...current,
+                                                  [project]: upstream,
+                                                }),
+                                              );
+                                            }}
+                                          >
+                                            <option value="">
+                                              No dependency
+                                            </option>
+                                            {[repo, ...multiProjectRepos]
+                                              .filter(
+                                                (upstream) =>
+                                                  upstream !== project,
+                                              )
+                                              .map((upstream) => (
+                                                <option
+                                                  key={upstream}
+                                                  value={upstream}
+                                                >
+                                                  {upstream}
+                                                </option>
+                                              ))}
+                                          </select>
+                                        </label>
+                                        <label>
+                                          Agent instructions
+                                          <textarea
+                                            aria-label={`Agent instructions for ${project}`}
+                                            maxLength={2000}
+                                            value={
+                                              projectInstructions[project] || ""
+                                            }
+                                            onChange={(e) => {
+                                              const note = e.target.value;
+                                              setProjectInstructions(
+                                                (current) => ({
+                                                  ...current,
+                                                  [project]: note,
+                                                }),
+                                              );
+                                            }}
+                                          />
+                                        </label>
+                                      </details>
+                                    ),
+                                  )}
+                              </fieldset>
+                            </ComposerPicker>
+                          )}
+                        </div>
+                      )}
+                      <ComposerPicker
+                        className="model-picker"
+                        title="Model options"
+                        label="Model and effort"
+                        description="model-identity"
+                        hint={modelLabel}
+                        summary={
+                          <>
+                            <Icon name="models" size={14} />
+                            <span>Model</span>
+                          </>
+                        }
+                      >
+                        <div
+                          className="model-panel"
+                          role="group"
+                          aria-label="Model and effort settings"
+                        >
+                          <div className="picker-identity">
+                            <small>Selected model</small>
+                            <strong>{modelLabel}</strong>
+                          </div>
+                          <label className="model-field">
+                            Runtime
+                            <select
+                              aria-label="Routing mode"
+                              value={route}
+                              onChange={(e) => changeRuntime(e.target.value)}
+                            >
+                              {routes.map((id) => (
+                                <option key={id} value={id}>
+                                  {runtimeName(id)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {route.startsWith("provider:") ? (
+                            <label className="model-field">
+                              Model
+                              <select
+                                aria-label="Exact model ID"
+                                required
+                                value={model}
+                                onChange={(e) => {
+                                  setModel(e.target.value);
+                                  setEffort("");
+                                  setFast(false);
+                                }}
+                              >
+                                <option value="">Choose model</option>
+                                {provider?.models.map((m) => (
+                                  <option key={m.id}>{m.id}</option>
+                                ))}
                               </select>
                             </label>
-                            <label>Agent instructions
-                              <textarea aria-label={`Agent instructions for ${project}`} maxLength={2000}
-                                value={projectInstructions[project] || ""} onChange={(e) => {
-                                  const note = e.target.value;
-                                  setProjectInstructions((current) => ({ ...current, [project]: note }));
-                                }} />
+                          ) : (
+                            supportsModelOverride && (
+                              <label className="model-field">
+                                Model
+                                <select
+                                  aria-label="Model preset"
+                                  value={customModel ? "__custom__" : model}
+                                  onChange={(e) => {
+                                    const custom =
+                                      e.target.value === "__custom__";
+                                    setCustomModel(custom);
+                                    setModel(custom ? "" : e.target.value);
+                                    setEffort("");
+                                    setFast(false);
+                                  }}
+                                >
+                                  <option value="">
+                                    {configuredModel
+                                      ? configuredModel + " (default)"
+                                      : "Choose model"}
+                                  </option>
+                                  {runtime?.models
+                                    ?.filter((id) => id !== configuredModel)
+                                    .map((id) => (
+                                      <option key={id}>{id}</option>
+                                    ))}
+                                  <option value="__custom__">
+                                    Enter model ID…
+                                  </option>
+                                </select>
+                              </label>
+                            )
+                          )}
+                          {customModel && (
+                            <label className="model-field">
+                              Exact model ID
+                              <input
+                                value={model}
+                                onChange={(e) => {
+                                  setModel(e.target.value);
+                                  setEffort("");
+                                  setFast(false);
+                                }}
+                                maxLength={200}
+                              />
                             </label>
-                          </details>
-                        ))}
-                      </fieldset>
-                    </ComposerPicker>
-                  )}
-                  </div>}
-                  <ComposerPicker className="model-picker" title="Model options" label="Model and effort" description="model-identity" hint={modelLabel}
-                    summary={<><Icon name="models" size={14}/><span>Model</span></>}>
-                    <div className="model-panel" role="group" aria-label="Model and effort settings">
-                      <div className="picker-identity"><small>Selected model</small><strong>{modelLabel}</strong></div>
-                      <label className="model-field">Runtime
-                        <select aria-label="Routing mode" value={route} onChange={(e) => changeRuntime(e.target.value)}>
-                          {routes.map((id) => <option key={id} value={id}>{runtimeName(id)}</option>)}
-                        </select>
-                      </label>
-                      {route.startsWith("provider:") ? (
-                        <label className="model-field">Model
-                          <select aria-label="Exact model ID" required value={model} onChange={(e) => { setModel(e.target.value); setEffort(""); setFast(false); }}>
-                            <option value="">Choose model</option>
-                            {provider?.models.map((m) => <option key={m.id}>{m.id}</option>)}
-                          </select>
-                        </label>
-                      ) : supportsModelOverride && (
-                        <label className="model-field">Model
-                          <select aria-label="Model preset" value={customModel ? "__custom__" : model} onChange={(e) => {
-                            const custom = e.target.value === "__custom__";
-                            setCustomModel(custom);
-                            setModel(custom ? "" : e.target.value);
-                            setEffort("");
-                            setFast(false);
-                          }}>
-                            <option value="">{configuredModel ? configuredModel + " (default)" : "Choose model"}</option>
-                            {runtime?.models?.filter((id) => id !== configuredModel).map((id) => <option key={id}>{id}</option>)}
-                            <option value="__custom__">Enter model ID…</option>
-                          </select>
-                        </label>
+                          )}
+                          {(availableEfforts.length > 0 || canFast) &&
+                            effortControl()}
+                          {runtime?.auto_compact_tokens && (
+                            <small>
+                              Auto-compact up to{" "}
+                              {runtime.auto_compact_tokens / 1000}k tokens
+                            </small>
+                          )}
+                          {workflow === "team" && (
+                            <small>
+                              Planner and Reviewer use their selections in
+                              Settings.
+                            </small>
+                          )}
+                        </div>
+                      </ComposerPicker>
+                      <span className="sr-only" id="model-identity">
+                        {modelLabel}
+                      </span>
+                      {(availableEfforts.length > 0 || canFast) && (
+                        <ComposerPicker
+                          className="model-picker effort-picker"
+                          title="Reasoning options"
+                          label="Quick effort"
+                          description="current-effort"
+                          hint={effortName(effortLabel) + " effort"}
+                          summary={
+                            <>
+                              <Icon name="pulse" size={14} />
+                              <span>Effort</span>
+                              <span id="current-effort" className="sr-only">
+                                {effortName(effortLabel)}
+                                {fast && canFast ? " · Fast mode on" : ""}
+                              </span>
+                            </>
+                          }
+                        >
+                          <div
+                            className="model-panel"
+                            role="group"
+                            aria-label="Quick effort settings"
+                          >
+                            {effortControl()}
+                          </div>
+                        </ComposerPicker>
                       )}
-                      {customModel && <label className="model-field">Exact model ID
-                        <input value={model} onChange={(e) => { setModel(e.target.value); setEffort(""); setFast(false); }} maxLength={200} />
-                      </label>}
-                      {(availableEfforts.length > 0 || canFast) && effortControl()}
-                      {runtime?.auto_compact_tokens && <small>Auto-compact up to {runtime.auto_compact_tokens / 1000}k tokens</small>}
-                      {workflow === "team" && <small>Planner and Reviewer use their selections in Settings.</small>}
-                    </div>
-                  </ComposerPicker>
-                  <span className="sr-only" id="model-identity">{modelLabel}</span>
-                  {(availableEfforts.length > 0 || canFast) && (
-                    <ComposerPicker className="model-picker effort-picker" title="Reasoning options" label="Quick effort" description="current-effort" hint={effortName(effortLabel)+" effort"}
-                      summary={<><Icon name="pulse" size={14}/><span>Effort</span>
-                        <span id="current-effort" className="sr-only">{effortName(effortLabel)}{fast&&canFast?" · Fast mode on":""}</span></>}>
-                      <div className="model-panel" role="group" aria-label="Quick effort settings">{effortControl()}</div>
-                    </ComposerPicker>
+                    </>
                   )}
-                  </>}
                   <Button
                     type={replyHere ? "button" : "submit"}
                     className="composer-send"
                     disabled={!replyHere && !canSend}
-                    aria-label={replyHere ? "Stop waiting" : revisionTarget ? "Submit revision" : intent === "ask" ? "Send message" : "Queue task"}
-                    title={replyHere ? "Stop waiting for this reply" : revisionTarget ? "Send updated instructions to this task" : intent === "ask" ? "Send question" : "Queue task"}
-                    aria-keyshortcuts={replyHere ? undefined : "Control+Enter Meta+Enter"}
-                    onClick={replyHere ? (e) => {
-                      e.preventDefault();
-                      stopWaiting();
-                    } : undefined}
+                    aria-label={
+                      replyHere
+                        ? "Stop waiting"
+                        : revisionTarget
+                          ? "Submit revision"
+                          : intent === "ask"
+                            ? "Send message"
+                            : "Queue task"
+                    }
+                    title={
+                      replyHere
+                        ? "Stop waiting for this reply"
+                        : revisionTarget
+                          ? "Send updated instructions to this task"
+                          : intent === "ask"
+                            ? "Send question"
+                            : "Queue task"
+                    }
+                    aria-keyshortcuts={
+                      replyHere ? undefined : "Control+Enter Meta+Enter"
+                    }
+                    onClick={
+                      replyHere
+                        ? (e) => {
+                            e.preventDefault();
+                            stopWaiting();
+                          }
+                        : undefined
+                    }
                   >
-                    {replyHere ? <span className="stop-glyph" aria-hidden="true" /> : (
-                      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    {replyHere ? (
+                      <span className="stop-glyph" aria-hidden="true" />
+                    ) : (
+                      <svg
+                        aria-hidden="true"
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
                         <path d="M12 19V5m-6 6 6-6 6 6" />
                       </svg>
                     )}
@@ -652,12 +1416,23 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
               </form>
             </div>
           )}
+          {token && <QuickNav page={page} navigate={navigate} />}
         </div>
       </div>
-      {searchOpen&&token&&<CommandMenu conversations={conversations} tasks={tasks} onPage={navigate} onChat={choose} onTask={openTask} close={()=>setSearchOpen(false)}/>}
+      {searchOpen && token && (
+        <CommandMenu
+          conversations={conversations}
+          tasks={tasks}
+          onPage={navigate}
+          onChat={choose}
+          onTask={openTask}
+          close={() => setSearchOpen(false)}
+        />
+      )}
       {!token && (
         <Modal title="Connect to Syntropic" error={notice}>
-          <form className="connect-form"
+          <form
+            className="connect-form"
             onSubmit={async (e) => {
               e.preventDefault();
               try {
@@ -672,7 +1447,10 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
               }
             }}
           >
-            <p className="subtle">Paste the token printed when you start Syntropic, or choose its local <code>state/token</code> file.</p>
+            <p className="subtle">
+              Paste the token printed when you start Syntropic, or choose its
+              local <code>state/token</code> file.
+            </p>
             <label>
               Service token
               <input
@@ -693,20 +1471,56 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                 }}
               />
             </label>
-            <Button type="submit" variant="primary" disabled={!entry.trim()}>Connect workspace</Button>
+            <Button type="submit" variant="primary" disabled={!entry.trim()}>
+              Connect workspace
+            </Button>
           </form>
         </Modal>
       )}
-      {task && <TaskInspector key={task.id+":"+task.revision} task={task} related={relatedTasks} token={token} error={notice} action={action}
-        open={openTask} onConversation={()=>enterTaskThread(task)} close={()=>{setError("");setSelected(null);}}/>}
-      {notifications && <Notifications snapshot={s} unread={unread} error={notice} close={()=>{setError("");setNotifications(false);}} open={openTask} mark={()=>action("/api/notifications/seen",{})}/>}
+      {task && (
+        <TaskInspector
+          key={task.id + ":" + task.revision}
+          task={task}
+          related={relatedTasks}
+          token={token}
+          error={notice}
+          action={action}
+          open={openTask}
+          onConversation={() => enterTaskThread(task)}
+          close={() => {
+            setError("");
+            setSelected(null);
+          }}
+        />
+      )}
+      {notifications && (
+        <Notifications
+          snapshot={s}
+          unread={unread}
+          error={notice}
+          close={() => {
+            setError("");
+            setNotifications(false);
+          }}
+          open={openTask}
+          mark={() => action("/api/notifications/seen", {})}
+        />
+      )}
     </>
   );
 }
-function WorkspaceRoot(){
-  const [session,setSession]=useState({version:0,reason:""});
-  return <App key={session.version} authNotice={session.reason} disconnect={(reason="")=>{
-    sessionStorage.removeItem("pawToken");localStorage.removeItem("pawConversation");setSession(old=>({version:old.version+1,reason}));
-  }}/>;
+function WorkspaceRoot() {
+  const [session, setSession] = useState({ version: 0, reason: "" });
+  return (
+    <App
+      key={session.version}
+      authNotice={session.reason}
+      disconnect={(reason = "") => {
+        sessionStorage.removeItem("pawToken");
+        localStorage.removeItem("pawConversation");
+        setSession((old) => ({ version: old.version + 1, reason }));
+      }}
+    />
+  );
 }
 createRoot(document.getElementById("root")!).render(<WorkspaceRoot />);

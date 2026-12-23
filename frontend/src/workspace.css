@@ -1317,6 +1317,15 @@ pre {
 .request-context > span {
   overflow-wrap: anywhere;
 }
+.context-primary-project {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.context-extra-projects {
+  flex: none;
+  white-space: nowrap;
+  color: var(--ink);
+}
 .request-context > span svg {
   flex: none;
 }
@@ -1763,11 +1772,12 @@ pre {
   }
 }
 @media (max-width: 767px) and (max-height: 460px) {
-  .workspace:has(.composer:focus-within) .quick-nav {
-    display: none;
-  }
+  /* Keep the same geometry between pointerdown and pointerup. Hiding this bar on
+     composer focus used to move the target before the first tap completed. */
   .quick-nav a {
     min-height: 44px;
+    flex-direction: row;
+    gap: 4px;
   }
 }
 

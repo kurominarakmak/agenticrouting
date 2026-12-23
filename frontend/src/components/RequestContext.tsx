@@ -26,7 +26,16 @@ export function RequestContext({
       {intent === "task" && (
         <span>
           <Icon name="repo" size={13} />
-          {projects.join(" · ") || "No repository selected"}
+          {projects.length > 2 ? (
+            <>
+              <span className="context-primary-project">{projects[0]}</span>
+              <span className="context-extra-projects">
+                +{projects.length - 1} more
+              </span>
+            </>
+          ) : (
+            projects.join(" · ") || "No repository selected"
+          )}
         </span>
       )}
       <span>

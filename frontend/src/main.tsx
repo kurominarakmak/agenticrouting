@@ -11,6 +11,7 @@ import {
 } from "./features/SettingsView";
 import { QuickNav } from "./components/QuickNav";
 import { RequestContext } from "./components/RequestContext";
+import { ProjectScopePicker } from "./components/ProjectScopePicker";
 import { useConversationDrafts } from "./composerDrafts";
 import { useConfigurationDraft } from "./configurationDraft";
 import { observeInbox } from "./notifications";
@@ -1188,117 +1189,33 @@ function App({
                             </select>
                           </label>
                           {canAddProjects && (
-                            <ComposerPicker
-                              className="project-picker"
+                            <ProjectScopePicker
                               detailsRef={projectPicker}
-                              title="Project options"
-                              summary={
-                                multiProjectRepos.length
-                                  ? multiProjectRepos.length + 1 + " projects"
-                                  : "Add projects"
+                              primary={repo}
+                              available={repositories}
+                              additional={multiProjectRepos}
+                              dependencies={projectDependencies}
+                              instructions={projectInstructions}
+                              onSelection={(name, checked) =>
+                                setAdditionalRepos((prev) =>
+                                  checked
+                                    ? [...prev, name]
+                                    : prev.filter((n) => n !== name),
+                                )
                               }
-                            >
-                              <fieldset className="model-panel project-panel">
-                                <legend className="sr-only">
-                                  Additional repositories
-                                </legend>
-                                <div className="picker-identity">
-                                  <small>Primary repository</small>
-                                  <strong>{repo}</strong>
-                                </div>
-                                <p>
-                                  Each project gets its own patch and approvals.
-                                </p>
-                                {repositories
-                                  .filter((name) => name !== repo)
-                                  .map((name) => (
-                                    <label key={name}>
-                                      <input
-                                        type="checkbox"
-                                        checked={multiProjectRepos.includes(
-                                          name,
-                                        )}
-                                        onChange={(e) => {
-                                          const checked = e.target.checked;
-                                          setAdditionalRepos((selected) =>
-                                            checked
-                                              ? [...selected, name]
-                                              : selected.filter(
-                                                  (item) => item !== name,
-                                                ),
-                                          );
-                                        }}
-                                      />
-                                      {name}
-                                    </label>
-                                  ))}
-                                {multiProjectRepos.length > 0 &&
-                                  [repo, ...multiProjectRepos].map(
-                                    (project) => (
-                                      <details
-                                        key={project}
-                                        className="project-options"
-                                      >
-                                        <summary>Configure {project}</summary>
-                                        <label>
-                                          Wait for verified patch from
-                                          <select
-                                            aria-label={`Upstream repository for ${project}`}
-                                            value={
-                                              projectDependencies[project] || ""
-                                            }
-                                            onChange={(e) => {
-                                              const upstream = e.target.value;
-                                              setProjectDependencies(
-                                                (current) => ({
-                                                  ...current,
-                                                  [project]: upstream,
-                                                }),
-                                              );
-                                            }}
-                                          >
-                                            <option value="">
-                                              No dependency
-                                            </option>
-                                            {[repo, ...multiProjectRepos]
-                                              .filter(
-                                                (upstream) =>
-                                                  upstream !== project,
-                                              )
-                                              .map((upstream) => (
-                                                <option
-                                                  key={upstream}
-                                                  value={upstream}
-                                                >
-                                                  {upstream}
-                                                </option>
-                                              ))}
-                                          </select>
-                                        </label>
-                                        <label>
-                                          Agent instructions
-                                          <textarea
-                                            aria-label={`Agent instructions for ${project}`}
-                                            maxLength={2000}
-                                            value={
-                                              projectInstructions[project] || ""
-                                            }
-                                            onChange={(e) => {
-                                              const note = e.target.value;
-                                              setProjectInstructions(
-                                                (current) => ({
-                                                  ...current,
-                                                  [project]: note,
-                                                }),
-                                              );
-                                            }}
-                                          />
-                                        </label>
-                                      </details>
-                                    ),
-                                  )}
-                              </fieldset>
-                            </ComposerPicker>
+                              onDependency={(name, upstream) =>
+                                setProjectDependencies((prev) => ({
+                                  ...prev,
+                                  [name]: upstream,
+                                }))
+                              }
+                              onInstructions={(name, note) =>
+                                setProjectInstructions((prev) => ({
+                                  ...prev,
+                                  [name]: note,
+                                }))
+                              }
+                            />
                           )}
                         </div>
                       )}

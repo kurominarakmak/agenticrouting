@@ -184,6 +184,7 @@ export interface Snapshot {
     review_before_done: boolean;
     notifications: boolean;
     orchestration?: OrchestrationSettings;
+    orchestration_revision?: number;
   };
   notifications: {
     id: number;

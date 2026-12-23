@@ -1,8 +1,10 @@
+import type { RefObject } from "react";
 import type { PatchFootprint } from "../reviewEvidence";
 import { Button } from "../vendor/Button";
 import { Icon } from "./System";
 
 interface Props {
+  summaryRef?: RefObject<HTMLDivElement>;
   stats: PatchFootprint;
   exitCode: number;
   revision: number;
@@ -12,6 +14,7 @@ interface Props {
 }
 /** Readable, real evidence comes before consent. This preview never invokes a task action. */
 export function ChangeSummary({
+  summaryRef,
   stats,
   exitCode,
   revision,
@@ -31,6 +34,8 @@ export function ChangeSummary({
     .join(" · ");
   return (
     <div
+      ref={summaryRef}
+      tabIndex={-1}
       role="group"
       aria-label="Verified change summary"
       className="artifact-preview verified-preview"

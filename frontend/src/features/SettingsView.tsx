@@ -6,6 +6,7 @@ import { Button } from "../vendor/Button";
 import { Json } from "../renderers";
 import { AgentSettings } from "../AgentSettings";
 import type { useBrowserNotifications } from "../browserNotifications";
+import type { ConfigurationEditor } from "../configurationDraft";
 
 export type ConfigurationSection =
   "providers" | "roles" | "limits" | "delivery";
@@ -16,6 +17,8 @@ const configSections: Record<ConfigurationSection, string> = {
   delivery: "Repository delivery",
 };
 type Props = {
+  editor: ConfigurationEditor;
+  reload: () => void;
   browserAlerts: ReturnType<typeof useBrowserNotifications>;
   entry: ConfigurationSection | null;
   snapshot: Snapshot | null;
@@ -23,7 +26,11 @@ type Props = {
   discover: () => Promise<void>;
   disconnect: () => void;
   runtimeName: (id: string) => string;
-  action: (path: string, data: unknown) => Promise<unknown>;
+  action: (
+    path: string,
+    data: unknown,
+    onConflict?: () => void,
+  ) => Promise<unknown>;
 };
 const routingModes = [
   "auto",
@@ -34,6 +41,8 @@ const routingModes = [
   "dsh-local",
 ];
 export function SettingsView({
+  editor: configuration,
+  reload,
   browserAlerts,
   entry,
   snapshot: s,
@@ -125,80 +134,87 @@ export function SettingsView({
         title="Workspace preferences"
         description="Changes here save immediately."
       >
-        <label className="setting-line">
-          <strong>Default Ask routing</strong>
-          <select
-            disabled={!s}
-            value={s?.settings.routing || "auto"}
-            onChange={(e) =>
-              void action("/api/settings", { routing: e.target.value })
-            }
-          >
-            {routingModes.map((m) => (
-              <option value={m} key={m}>
-                {runtimeName(m)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="setting-line">
-          <span>Review verified changes before completion</span>
-          <input
-            type="checkbox"
-            disabled={!s}
-            checked={!!s?.settings.review_before_done}
-            onChange={(e) =>
-              void action("/api/settings", {
-                review_before_done: e.target.checked,
-              })
-            }
-          />
-        </label>
-        <div className="setting-line">
-          <div>
-            <strong>Browser alerts</strong>
-            <small>
-              Workspace-wide preference; each browser must also allow
-              notifications.
-            </small>
-          </div>
-          <Button
-            variant="outline"
-            disabled={
-              !s ||
-              saving ||
-              (!enabled && (browser === "unavailable" || browser === "denied"))
-            }
-            onClick={() => void toggle()}
-          >
-            {enabled ? "Disable browser alerts" : "Enable browser alerts"}
-          </Button>
-        </div>
-        {s && enabled && browser === "default" && (
-          <Button
-            variant="outline"
-            disabled={saving}
-            onClick={() => void toggle(true)}
-          >
-            Allow on this browser
-          </Button>
-        )}
-        {browser === "denied" && (
-          <p className="subtle">
-            This browser blocks notifications. Change notification permission in
-            this site’s browser settings to allow them.
-          </p>
-        )}
-        {s && (
-          <small>
-            Workspace alerts {s.settings.notifications ? "on" : "off"} · this
-            browser: {browser}
-          </small>
-        )}
-        {alertStatus && (
-          <p role="status" className="subtle">
-            {alertStatus}
-          </p>
+        {!s ? (
+          <p role="status">Loading workspace preferences…</p>
+        ) : (
+          <>
+            <label className="setting-line">
+              <strong>Default Ask routing</strong>
+              <select
+                disabled={!s}
+                value={s?.settings.routing || "auto"}
+                onChange={(e) =>
+                  void action("/api/settings", { routing: e.target.value })
+                }
+              >
+                {routingModes.map((m) => (
+                  <option value={m} key={m}>
+                    {runtimeName(m)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="setting-line">
+              <span>Review verified changes before completion</span>
+              <input
+                type="checkbox"
+                disabled={!s}
+                checked={!!s?.settings.review_before_done}
+                onChange={(e) =>
+                  void action("/api/settings", {
+                    review_before_done: e.target.checked,
+                  })
+                }
+              />
+            </label>
+            <div className="setting-line">
+              <div>
+                <strong>Browser alerts</strong>
+                <small>
+                  Workspace-wide preference; each browser must also allow
+                  notifications.
+                </small>
+              </div>
+              <Button
+                variant="outline"
+                disabled={
+                  !s ||
+                  saving ||
+                  (!enabled &&
+                    (browser === "unavailable" || browser === "denied"))
+                }
+                onClick={() => void toggle()}
+              >
+                {enabled ? "Disable browser alerts" : "Enable browser alerts"}
+              </Button>
+            </div>
+            {s && enabled && browser === "default" && (
+              <Button
+                variant="outline"
+                disabled={saving}
+                onClick={() => void toggle(true)}
+              >
+                Allow on this browser
+              </Button>
+            )}
+            {browser === "denied" && (
+              <p className="subtle">
+                This browser blocks notifications. Change notification
+                permission in this site’s browser settings to allow them.
+              </p>
+            )}
+            {s && (
+              <small>
+                Workspace alerts {s.settings.notifications ? "on" : "off"} ·
+                this browser: {browser}
+              </small>
+            )}
+            {alertStatus && (
+              <p role="status" className="subtle">
+                {alertStatus}
+              </p>
+            )}
+          </>
         )}
       </Panel>
       <Panel
@@ -223,13 +239,23 @@ export function SettingsView({
       </Panel>
       <details ref={editor} className="card settings-advanced">
         <summary>Providers, agents, and delivery</summary>
-        {s ? (
+        {s && configuration.draft ? (
           <AgentSettings
-            value={s.settings.orchestration}
+            editor={configuration}
+            draft={configuration.draft}
             inventory={s.registry.providers || []}
             runtimes={s.registry.runtimes || []}
             repositories={s.resources.repositories || []}
-            save={(orchestration) => action("/api/settings", { orchestration })}
+            save={(orchestration, revision, onConflict) =>
+              action(
+                "/api/settings",
+                { orchestration, expected_orchestration_revision: revision },
+                () => {
+                  onConflict();
+                  reload();
+                },
+              )
+            }
             refreshModels={discover}
           />
         ) : (

@@ -29,6 +29,7 @@ export function TaskInspector({
   error,
   action,
   reloadReview,
+  takeEvidenceFocus,
   open,
   onConversation,
   close,
@@ -43,6 +44,7 @@ export function TaskInspector({
     onConflict?: () => void,
   ) => Promise<unknown>;
   reloadReview: () => Promise<boolean>;
+  takeEvidenceFocus: () => boolean;
   open: (id: string) => void;
   onConversation: () => void;
   close: () => void;
@@ -137,6 +139,7 @@ export function TaskInspector({
           token={token}
           openArtifact={openArtifact}
           reload={reloadReview}
+          takeEvidenceFocus={takeEvidenceFocus}
           act={(name, onConflict) =>
             action(
               "/api/task/action",

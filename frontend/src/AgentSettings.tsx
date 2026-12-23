@@ -1,42 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import type { ConfigurationEditor } from "./configurationDraft";
 import { Button } from "./vendor/Button";
 import type { OrchestrationSettings, ProviderModel, ProviderSpec, RoleSpec, Runtime } from "./api";
 
 const roles = ["supervisor", "planner", "worker", "reviewer", "researcher"] as const;
 const runtimeChoices = ["codex-chatgpt", "claude-subscription", "glm-coding-plan", "dsh-local"];
-const defaults = (): OrchestrationSettings => ({
-  providers: {}, roles: Object.fromEntries(roles.map((role) => [role, { mode: "auto", enabled: role === "supervisor" || role === "worker" }])),
-  policy: { max_iterations: 2, max_concurrency: 1, max_provider_calls_per_task: 8, max_native_calls_per_task: 4, native_call_budget: 0, max_wall_seconds: 300 },
-  provider_priority: [], excluded_providers: [], pr_policy: {},
-});
-type Props = { value?: OrchestrationSettings; inventory: ProviderModel[]; runtimes: Runtime[]; repositories: string[]; save: (value: OrchestrationSettings) => Promise<unknown>; refreshModels: () => Promise<void> };
+type Props = { editor: ConfigurationEditor; draft: OrchestrationSettings; inventory: ProviderModel[]; runtimes: Runtime[]; repositories: string[]; save: (value: OrchestrationSettings, revision: number, onConflict: () => void) => Promise<unknown>; refreshModels: () => Promise<void> };
 const csv = (value: string) => value.split(",").map((x) => x.trim()).filter(Boolean);
 
-export function AgentSettings({ value, inventory, runtimes, repositories, save, refreshModels }: Props) {
-  const source = useMemo(() => JSON.stringify(value || defaults()), [value]);
-  const [draft, setDraft] = useState<OrchestrationSettings>(() => value || defaults());
-  const [newId, setNewId] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("");
+export function AgentSettings({ editor, draft, inventory, runtimes, repositories, save, refreshModels }: Props) {
+  const {update:setDraft, newProviderId:newId, setNewProviderId:setNewId, saving, dirty}=editor;
   const [discovery, setDiscovery] = useState({ pending: false, message: "", failed: false });
   const [providerError, setProviderError] = useState("");
-  const dirty = JSON.stringify(draft) !== source;
-  useEffect(() => { setDraft(JSON.parse(source) as OrchestrationSettings); }, [source]);
   const updateProvider = (id: string, patch: Partial<ProviderSpec>) => setDraft((old) => ({ ...old, providers: { ...old.providers, [id]: { ...old.providers[id], ...patch } as ProviderSpec } }));
   const updateRole = (role: string, patch: Partial<RoleSpec>) => setDraft((old) => ({ ...old, roles: { ...old.roles, [role]: { ...old.roles[role], ...patch } } }));
   const updatePolicy = (key: keyof OrchestrationSettings["policy"], value: number) => setDraft((old) => ({ ...old, policy: { ...old.policy, [key]: value } }));
-  async function persist() {
-    setSaving(true);
-    setSaveStatus("");
-    try {
-      const providers = Object.fromEntries(Object.entries(draft.providers).map(([id, spec]) => {
-        const { credential_configured: _hidden, ...safe } = spec;
-        return [id, safe];
-      }));
-      const result = await save({ ...draft, providers });
-      if (result) setSaveStatus("Changes saved.");
-    } finally { setSaving(false); }
-  }
   function addProvider() {
     const id = newId.trim();
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) {
@@ -61,7 +39,7 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
     }
   }
   return <form className="agent-settings" aria-label="AI provider and agent settings"
-    onSubmit={(event) => { event.preventDefault(); if (dirty && !saving) void persist(); }}>
+    onSubmit={(event) => { event.preventDefault(); if (editor.canSave) void editor.persist(save); }}>
     <h2>AI providers and role assignments</h2>
     <p className="subtle">Provider APIs can propose and review work. Repository edits run through a selected native coding harness. Remote context and metered spend require explicit consent. No automatic paid fallback is used.</p>
     <section className="settings-section">
@@ -151,8 +129,9 @@ export function AgentSettings({ value, inventory, runtimes, repositories, save, 
       })}
     </section>
     <div className="settings-save">
-      <span role="status" className="subtle">{saving ? "Saving changes…" : dirty ? "Unsaved changes" : saveStatus || "Settings up to date"}</span>
-      <Button type="submit" variant="primary" disabled={saving || !dirty}>Save provider and orchestration settings</Button>
+      <span role="status" className={editor.conflict ? "settings-conflict" : "subtle"}>{editor.message}</span>
+      {dirty && <Button type="button" variant="outline" disabled={saving || editor.waitingForCurrent} onClick={editor.discard}>Discard unsaved changes</Button>}
+      <Button type="submit" variant="primary" disabled={!editor.canSave}>Save provider and orchestration settings</Button>
     </div>
   </form>;
 }

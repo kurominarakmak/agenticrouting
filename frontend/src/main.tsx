@@ -12,6 +12,7 @@ import {
 import { QuickNav } from "./components/QuickNav";
 import { RequestContext } from "./components/RequestContext";
 import { useConversationDrafts } from "./composerDrafts";
+import { useConfigurationDraft } from "./configurationDraft";
 import { observeInbox } from "./notifications";
 import { useBrowserNotifications } from "./browserNotifications";
 import { ComposerPicker } from "./components/ComposerPicker";
@@ -83,6 +84,10 @@ function App({
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
     >([]);
+  const configurationEditor = useConfigurationDraft(
+    s?.settings.orchestration,
+    s?.settings.orchestration_revision,
+  );
   const drafts = useConversationDrafts(conversation);
   const {
     prompt,
@@ -148,6 +153,12 @@ function App({
   const workspaceRef = useRef<HTMLDivElement>(null);
   const drawerToggle = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  // The inspector remounts on revision changes. Keep this one-shot keyboard
+  // intent outside it, but never carry it across a different task or token.
+  const evidenceFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    evidenceFocus.current = null;
+  }, [selected, token]);
   useLayoutEffect(() => {
     mainRef.current?.scrollTo(0, 0);
   }, [page]);
@@ -728,6 +739,18 @@ function App({
   );
   return (
     <>
+      {token && !drawer && (
+        <a
+          className="skip-content"
+          href="#main"
+          onClick={(e) => {
+            e.preventDefault();
+            mainRef.current?.focus();
+          }}
+        >
+          Skip to workspace content
+        </a>
+      )}
       <div className={drawer ? "shell sidebar-open" : "shell"}>
         <Sidebar
           drawer={drawer}
@@ -949,6 +972,8 @@ function App({
             )}
             {page === "Settings" && (
               <SettingsView
+                editor={configurationEditor}
+                reload={() => void refresh()}
                 browserAlerts={browserAlerts}
                 entry={settingsEntry}
                 snapshot={s}
@@ -1557,7 +1582,19 @@ function App({
           token={token}
           error={notice}
           action={action}
-          reloadReview={async () => Boolean(await refresh())}
+          reloadReview={async () => {
+            const id = task.id;
+            evidenceFocus.current = id;
+            const ok = Boolean(await refresh());
+            if (!ok && evidenceFocus.current === id)
+              evidenceFocus.current = null;
+            return ok;
+          }}
+          takeEvidenceFocus={() => {
+            const requested = evidenceFocus.current === task.id;
+            if (requested) evidenceFocus.current = null;
+            return requested;
+          }}
           open={openTask}
           onConversation={() => enterTaskThread(task)}
           close={() => {

@@ -55,10 +55,19 @@ def bind(app):
         if 'action_log' not in {r[1] for r in c.execute('PRAGMA table_info(paw_pr_delivery)')}:c.execute("ALTER TABLE paw_pr_delivery ADD COLUMN action_log TEXT NOT NULL DEFAULT '{}'")
 
 
-def settings():
-    result={'routing':'auto','review_before_done':False,'notifications':True,
-            'orchestration':orchestration_settings()}
-    with A.db() as c:result.update({r['key']:json.loads(r['value']) for r in c.execute('SELECT * FROM paw_settings') if r['key']!='orchestration'})
+class ConfigurationChanged(ValueError):
+    """A form was based on a different saved configuration. No mutation was applied."""
+
+
+def settings(conn=None):
+    # Read configuration and its revision from one SQLite snapshot. An old
+    # document paired with a newer version would make a stale form look current.
+    with (A.db() if conn is None else nullcontext(conn)) as c:
+        if conn is None:
+            c.execute('BEGIN')
+        result={'routing':'auto','review_before_done':False,'notifications':True,
+                'orchestration_revision':0,'orchestration':orchestration_settings(c)}
+        result.update({r['key']:json.loads(r['value']) for r in c.execute('SELECT * FROM paw_settings') if r['key']!='orchestration'})
     # References are identifiers, not credentials, but hide them from snapshots and browser state.
     safe=json.loads(json.dumps(result))
     for spec in safe.get('orchestration',{}).get('providers',{}).values():
@@ -66,7 +75,7 @@ def settings():
     return safe
 
 
-def orchestration_settings():
+def orchestration_settings(conn=None):
     """Internal owner policy. Never contains secret values; references point into state/secrets."""
     result={'providers':{},'roles':{name:{'mode':'auto'} for name in ['supervisor','planner','worker','reviewer','researcher']},
             'provider_priority':[],'excluded_providers':[],
@@ -76,7 +85,7 @@ def orchestration_settings():
     result['roles'].update({k:dict(v) for k,v in (A.CONFIG.get('roles',{}) or {}).items() if isinstance(v,dict)})
     result['provider_priority']=list(A.CONFIG.get('provider_priority',[]))
     stored=None
-    with A.db() as c:
+    with (A.db() if conn is None else nullcontext(conn)) as c:
         row=c.execute("SELECT value FROM paw_settings WHERE key='orchestration'").fetchone()
         if row:stored=json.loads(row['value'])
     if isinstance(stored,dict):
@@ -90,9 +99,8 @@ def orchestration_settings():
     return result
 
 
-def update_settings(data):
-    if not isinstance(data,dict) or not data:
-        raise ValueError('Settings object is required')
+def _normalized_settings(data, conn):
+    changed = False
     allowed = {'routing': ['auto','local-only','codex-chatgpt','claude-subscription','glm-coding-plan','dsh-local'],
                'review_before_done': [True, False], 'notifications': [True, False]}
     if any(k!='orchestration' and (k not in allowed or v not in allowed[k]) for k,v in data.items()):
@@ -102,7 +110,7 @@ def update_settings(data):
         if not isinstance(value,dict) or set(value)-{'providers','roles','policy','provider_priority','excluded_providers','pr_policy'}:
             raise ValueError('Unsupported orchestration configuration fields')
         import providers
-        current=orchestration_settings()
+        current=orchestration_settings(conn)
         normalized=json.loads(json.dumps(current))
         if 'providers' in value:
             if not isinstance(value['providers'],dict) or len(value['providers'])>30:raise ValueError('Provider registry must be a bounded object')
@@ -163,12 +171,40 @@ def update_settings(data):
                 clean[repo]=spec
             normalized['pr_policy'].update(clean)
         data=dict(data);data['orchestration']=normalized
-    with A.db() as c:
-        for k,v in data.items():
-            c.execute('INSERT OR REPLACE INTO paw_settings VALUES(?,?)', (k,json.dumps(v)))
+        changed = normalized != current
+    return data, changed
+
+
+def update_settings(data):
+    if not isinstance(data,dict) or not data:
+        raise ValueError('Settings object is required')
+    data = dict(data)
+    guarded = 'expected_orchestration_revision' in data
+    expected = data.pop('expected_orchestration_revision', None)
+    if guarded and ('orchestration' not in data or type(expected) is not int or expected < 0):
+        raise ValueError('A configuration save requires a non-negative integer expected revision.')
+    with A.db() as conn:
+        # Validation/merge, optimistic compare, write and readback share the same
+        # write transaction. This also serializes old clients that omit a precondition.
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute("SELECT value FROM paw_settings WHERE key='orchestration_revision'").fetchone()
+            revision = int(json.loads(row['value'])) if row else 0
+            if guarded and expected != revision:
+                raise ConfigurationChanged('The configuration changed while you were editing. Review the current settings before saving.')
+            changes, updated = _normalized_settings(data, conn)
+            if updated:
+                changes['orchestration_revision'] = revision + 1
+            for key, value in changes.items():
+                conn.execute('INSERT OR REPLACE INTO paw_settings VALUES(?,?)', (key,json.dumps(value)))
+            result = settings(conn)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
     global _CACHE
     _CACHE=(0,{})
-    return settings()
+    return result
 
 
 def notify(task_id, kind, text, conn=None):

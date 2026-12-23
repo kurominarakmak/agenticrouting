@@ -10,6 +10,7 @@ export function PatchReview({
   token,
   openArtifact,
   reload,
+  takeEvidenceFocus,
   act,
 }: {
   task: Task;
@@ -17,6 +18,7 @@ export function PatchReview({
   token: string;
   openArtifact: (path: string) => void;
   reload: () => Promise<boolean>;
+  takeEvidenceFocus: () => boolean;
   act: (name: string, onConflict: () => void) => Promise<unknown>;
 }) {
   const receiptPath = task.artifacts.find((path) =>
@@ -35,6 +37,20 @@ export function PatchReview({
   const preview = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
   const previewId = useId();
+  const recovery = useRef<HTMLButtonElement>(null),
+    summary = useRef<HTMLDivElement>(null);
+  const focusSummary = useRef(false);
+  useEffect(() => {
+    if (conflict) recovery.current?.focus();
+  }, [conflict]);
+  useEffect(() => {
+    if (!evidence) return;
+    const requested = takeEvidenceFocus();
+    if (requested || focusSummary.current) {
+      focusSummary.current = false;
+      summary.current?.focus();
+    }
+  }, [evidence, takeEvidenceFocus]);
   const count = delivery.changed_files?.length;
   // The receipt and patch identity are stable across polling; do not rescan a large diff every tick.
   const footprint = useMemo(
@@ -126,6 +142,7 @@ export function PatchReview({
       </div>
       {evidence && footprint && (
         <ChangeSummary
+          summaryRef={summary}
           stats={footprint}
           exitCode={evidence.exitCode}
           revision={task.revision}
@@ -146,11 +163,13 @@ export function PatchReview({
           </p>
           <Button
             variant="outline"
+            ref={recovery}
             disabled={refreshing}
             onClick={async () => {
               setRefreshing(true);
               try {
                 if (await reload()) {
+                  focusSummary.current = true;
                   setAttempt((n) => n + 1);
                   setConflict(false);
                 }

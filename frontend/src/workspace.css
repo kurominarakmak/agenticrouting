@@ -1890,3 +1890,22 @@ dialog {
 .scope-warning button {
   margin-top: 6px;
 }
+
+.skip-content {
+  position: fixed;
+  inset-block-start: max(8px, env(safe-area-inset-top));
+  inset-inline-start: max(8px, env(safe-area-inset-left));
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-edge);
+  color: var(--accent);
+  background: var(--surface);
+  transform: translateY(calc(-100% - max(12px, env(safe-area-inset-top))));
+}
+.skip-content:focus {
+  transform: none;
+}
+.settings-conflict {
+  color: var(--warn);
+}

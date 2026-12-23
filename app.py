@@ -1565,7 +1565,7 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c:c.execute('UPDATE paw_notifications SET seen=1')
                 return self.send(200,{'seen':True})
             return self.send(404, {'error': 'Not found'})
-        except review_intent.ReviewChanged as exc:
+        except (review_intent.ReviewChanged, services.ConfigurationChanged) as exc:
             return self.send(409, {'error': str(exc)})
         except (ValueError, TypeError, KeyError) as exc:
             return self.send(400, {'error': str(exc)})

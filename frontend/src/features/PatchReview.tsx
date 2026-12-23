@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, useId } from "react";
+import { useState, useEffect, useRef, useId, useMemo } from "react";
 import { api, type Task, type PreparedDelivery } from "../api";
-import { Badge } from "../components/System";
+import { ChangeSummary } from "../components/ChangeSummary";
+import { patchFootprint, deliveryMode, deliveryNotes } from "../reviewEvidence";
 import { Button } from "../vendor/Button";
 import { Structured } from "../renderers";
 export function PatchReview({
@@ -30,14 +31,14 @@ export function PatchReview({
   const preview = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
   const previewId = useId();
-  const lines = evidence?.patch.split(/\r?\n/);
-  const files = lines?.filter((line) => line.startsWith("diff --git ")).length;
-  const added = lines?.filter(
-    (line) => line.startsWith("+") && !line.startsWith("+++"),
-  ).length;
-  const removed = lines?.filter(
-    (line) => line.startsWith("-") && !line.startsWith("---"),
-  ).length;
+  const count = delivery.changed_files?.length;
+  // The receipt and patch identity are stable across polling; do not rescan a large diff every tick.
+  const footprint = useMemo(
+    () =>
+      evidence ? patchFootprint(evidence.patch, delivery.changed_files) : null,
+    [evidence?.patch, count],
+  );
+  const lines = evidence?.patch.split(/\r?\n/, 3);
   useEffect(() => {
     if (!delivery.patch_available || !receiptPath) return;
     setEvidence(undefined);
@@ -102,23 +103,59 @@ export function PatchReview({
     <section className="card delivery" aria-label="Prepared pull request">
       <div className="review-heading">
         <h2>Changes to review</h2>
-        {awaitingReview && <Badge tone="attention">Owner review</Badge>}
-        <Badge tone={ready ? "ready" : "neutral"}>
-          {ready ? "Tests passed" : evidence ? "Tests failed" : "Verification"}
-        </Badge>
       </div>
+      {evidence && footprint && (
+        <ChangeSummary
+          stats={footprint}
+          exitCode={evidence.exitCode}
+          revision={task.revision}
+          expanded={expanded}
+          previewId={previewId}
+          review={() => {
+            setExpanded(!expanded);
+            if (!expanded)
+              requestAnimationFrame(() => preview.current?.focus());
+          }}
+        />
+      )}
+      {loadError ? (
+        <div>
+          <p role="status">Could not load review evidence. {loadError}</p>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setLoadError("");
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Reload evidence
+          </Button>
+        </div>
+      ) : (
+        !evidence && (
+          <p role="status">
+            {delivery.patch_available && receiptPath
+              ? "Loading patch and test results…"
+              : "Patch or test results are unavailable."}
+          </p>
+        )
+      )}
       <div className="review-next">
         <h3>{awaitingReview ? "Owner review" : "Delivery"}</h3>
-        <p>Status: {delivery.status.replaceAll("_", " ")}</p>
+        <p className="delivery-policy-note">
+          {
+            deliveryNotes[
+              deliveryMode(delivery.policy, Boolean(delivery.publish_allowed))
+            ]
+          }
+        </p>
         {delivery.pr_url ? (
           <p>
             <a href={delivery.pr_url} target="_blank" rel="noreferrer">
               Open confirmed pull request
             </a>
           </p>
-        ) : (
-          !delivery.publish_allowed && <p>Publication is blocked.</p>
-        )}
+        ) : null}
         {awaitingReview ? (
           <Button
             variant="primary"
@@ -141,25 +178,8 @@ export function PatchReview({
           )
         )}
       </div>
-      {loadError ? (
-        <div>
-          <p role="status">Could not load review evidence. {loadError}</p>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setLoadError("");
-              setAttempt((n) => n + 1);
-            }}
-          >
-            Reload evidence
-          </Button>
-        </div>
-      ) : evidence ? (
+      {evidence && (
         <>
-          <p>
-            Independent tests {ready ? "passed" : "failed"} (exit code{" "}
-            {evidence.exitCode}).
-          </p>
           {evidence.log && (
             <details>
               <summary>Test output</summary>
@@ -167,19 +187,6 @@ export function PatchReview({
             </details>
           )}
           <div className="toolbar">
-            <Button
-              variant="outline"
-              aria-expanded={expanded}
-              aria-controls={previewId}
-              onClick={() => {
-                setExpanded(!expanded);
-                if (!expanded)
-                  requestAnimationFrame(() => preview.current?.focus());
-              }}
-            >
-              Review patch
-              <span aria-hidden="true">{expanded ? " ▴" : " ▾"}</span>
-            </Button>
             {delivery.body_available && (
               <Button onClick={() => openArtifact(delivery.body_path)}>
                 Read PR description
@@ -195,10 +202,6 @@ export function PatchReview({
             data-expanded={expanded}
           >
             <h3>{delivery.patch_path.split("/").at(-1)}</h3>
-            <small>
-              {files ?? 0} {files === 1 ? "file" : "files"} · +{added ?? 0} / −
-              {removed ?? 0} lines
-            </small>
             <Structured
               value={{
                 type: "diff",
@@ -209,15 +212,10 @@ export function PatchReview({
             />
           </section>
         </>
-      ) : (
-        <p role="status">
-          {delivery.patch_available && receiptPath
-            ? "Loading patch and test results…"
-            : "Patch or test results are unavailable."}
-        </p>
       )}
       <details>
         <summary>Branch and patch details</summary>
+        <p>Delivery status: {delivery.status.replaceAll("_", " ")}</p>
         <p>
           Branch <code>{delivery.branch}</code> · revision {delivery.revision}
         </p>

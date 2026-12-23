@@ -87,6 +87,7 @@ export interface OrchestrationSettings {
   >;
 }
 export interface PreparedDelivery {
+  changed_files?: string[];
   revision: number;
   branch: string;
   title: string;

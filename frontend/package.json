@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "playwright test",
-    "test:components": "vitest run tests/renderers.test.tsx tests/notifications.test.ts tests/browser-permission.test.ts",
+    "test:components": "vitest run tests/renderers.test.tsx tests/notifications.test.ts tests/browser-permission.test.ts tests/review-evidence.test.ts",
     "format": "prettier --write src tests"
   },
   "dependencies": {

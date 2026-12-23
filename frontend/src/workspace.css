@@ -1826,3 +1826,49 @@ dialog {
     max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 24px);
   }
 }
+
+.verified-preview {
+  padding: 10px 12px;
+  margin: 6px 0;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.verified-preview .receipt-result {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  margin: 0 0 4px;
+  color: var(--bad);
+}
+.verified-preview .receipt-result[data-passed="true"] {
+  color: var(--good);
+}
+.receipt-result svg {
+  flex: none;
+}
+.footprint {
+  display: flex;
+  align-items: baseline;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+  margin-block: 1px 8px;
+}
+.footprint strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.footprint small,
+.delivery-policy-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-dialog .review-next {
+  border-top: 0;
+  padding-top: 3px;
+  margin-top: 4px;
+}
+.delivery-policy-note {
+  line-height: 1.45;
+}

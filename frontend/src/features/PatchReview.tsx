@@ -177,6 +177,7 @@ export function PatchReview({
             </Button>
           )
         )}
+        <p className="delivery-status-readback">Status: {delivery.status}</p>
       </div>
       {evidence && (
         <>
@@ -215,7 +216,6 @@ export function PatchReview({
       )}
       <details>
         <summary>Branch and patch details</summary>
-        <p>Delivery status: {delivery.status.replaceAll("_", " ")}</p>
         <p>
           Branch <code>{delivery.branch}</code> · revision {delivery.revision}
         </p>

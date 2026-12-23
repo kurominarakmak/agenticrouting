@@ -198,3 +198,27 @@ pre{background:var(--surface-raised);color:var(--secondary);border-radius:8px}
  .task-choices .composer-choice select{font-size:14px}.task-meta .task-repo{font-size:12px}
 }
 @media(max-height:655px){.chat-start .chat-main{align-items:safe end}.chat-start .composer-area{flex:0 0 auto}}
+
+.plain-prose{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;line-height:1.72;margin:1em 0}
+.setting-line{padding:10px 0}.setting-line+.setting-line{border-top:1px solid var(--edge)}
+.inbox-summary strong,.setting-line strong{font-weight:580}
+.revision-context{display:flex;align-items:center;gap:9px;padding:8px;background:var(--accent-soft);border:1px solid var(--accent-edge);border-radius:8px;margin:0 0 7px}
+.revision-context>div{flex:1;min-width:0;overflow-wrap:anywhere}.revision-context strong{display:block;font-size:13px}
+.composer-send{margin-inline-start:auto}
+.picker-sheet{width:min(440px,calc(100vw - 16px));max-height:calc(100dvh - 16px);margin:auto auto max(8px,env(safe-area-inset-bottom));padding:12px;overscroll-behavior:contain}
+.picker-sheet .dialog-header{top:-12px;padding:2px 0;background:var(--surface);border-bottom:1px solid var(--edge);margin-bottom:8px}
+.picker-sheet .dialog-header h2{margin:3px 0;font-size:16px}
+.picker-sheet .model-panel{position:static;width:100%;max-height:none;overflow:visible;inset:auto;box-shadow:none;background:transparent;border:0;padding:0}
+.picker-sheet label{margin:8px 0}.picker-sheet .model-panel select{scroll-margin-block-start:48px}
+.picker-sheet button{min-height:36px!important}
+@media(max-width:767px){.health-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap}}
+@media(max-height:300px){
+ .picker-sheet{margin:4px auto;max-height:calc(100dvh - 8px);padding:8px}
+ .picker-sheet .dialog-header{position:static;min-height:28px}.picker-sheet .picker-identity{padding:4px 7px;margin-bottom:4px}
+ .picker-sheet .model-panel select{scroll-margin-block:3px}
+}
+
+.search-control{position:relative;display:inline-flex;align-items:center;flex:none}
+.search-control .search-launch{padding-inline:7px 44px}
+.search-control>kbd{position:absolute;inset-inline-end:6px;pointer-events:none}
+@media(max-width:767px){.search-control>kbd{display:none}.search-control .search-launch{padding-inline:8px}}

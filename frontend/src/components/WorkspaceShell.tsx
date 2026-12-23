@@ -32,7 +32,8 @@ export function Topbar({toggleRef,drawer,toggle,page,conversationTitle,worker,sh
     <span className="health" data-online={worker===true} title={worker===undefined?"Checking worker":worker?"Home worker online":"Worker offline"}>
       <span className="health-label">{worker===undefined?"Checking worker…":worker?"Home worker online":"Worker offline"}</span>
       <span className="health-short" aria-hidden="true">{worker===undefined?"Checking":worker?"Online":"Offline"}</span></span>
-    <Button className="search-launch" onClick={onSearch} aria-label="Search workspace" title="Search workspace (⌘/Ctrl K)"><Icon name="search"/><span>Search</span><kbd aria-hidden="true">⌘ K</kbd></Button>
+    <div className="search-control"><Button className="search-launch" onClick={onSearch} aria-label="Search workspace" aria-keyshortcuts="Meta+K Control+K" title="Search workspace (⌘/Ctrl K)"><Icon name="search"/><span>Search</span></Button>
+      <kbd aria-hidden="true">{/Mac|iPad|iPhone/i.test(navigator.platform)?"⌘ K":"Ctrl K"}</kbd></div>
     {page==="Chat"&&<Button className="agent-activity-toggle" title="Show or hide agent activity" aria-expanded={showActivity} aria-controls="agent-activity" onClick={onActivity}><Icon name="pulse"/><span>Agents</span></Button>}
     <Button className="notifications-button" onClick={onInbox} aria-label="Notifications" title={unread===undefined?"Loading notifications":unread?`${unread} unread notifications`:"No unread notifications"}><Icon name="bell" size={17}/>{!!unread&&<span className="bell-dot" aria-hidden="true"/>}</Button>
   </header>;

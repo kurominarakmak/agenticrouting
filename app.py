@@ -458,10 +458,12 @@ def submit_projects(text, conversation, projects, routing, dependencies=None, in
     return {'conversation': conversation, 'task_ids': task_ids, 'answer': reply, 'route': routing}
 
 
-def submit(text, conversation=None, repo='demo', task_id=None, override=None, on_delta=None, workflow=None, reasoning_effort=None, projects=None, project_dependencies=None, project_instructions=None, fast_mode=False):
+def submit(text, conversation=None, repo='demo', task_id=None, override=None, on_delta=None, workflow=None, reasoning_effort=None, projects=None, project_dependencies=None, project_instructions=None, fast_mode=False, expected_revision=None):
     started=time.monotonic()
     if not isinstance(text, str) or not text.strip() or len(text) > 12000:
         raise ValueError('Message must contain 1–12000 characters')
+    if expected_revision is not None and (not task_id or type(expected_revision) is not int or expected_revision < 1):
+        raise ValueError('A positive expected revision requires a selected task')
     if workflow == 'ask' and task_id:
         raise ValueError('Ask cannot revise a background task')
     if workflow == 'ask' and override is not None and not isinstance(override, str):
@@ -530,6 +532,11 @@ def submit(text, conversation=None, repo='demo', task_id=None, override=None, on
                 if previous and KB.get_task(conn, previous['task_id']).status not in ['done', 'archived']:
                     task_id = previous['task_id']
             if task_id:
+                if expected_revision is not None:
+                    row = conn.execute('SELECT revision FROM paw_jobs WHERE task_id=? AND conversation=?',
+                                       (task_id, conversation)).fetchone()
+                    if not row or row['revision'] != expected_revision:
+                        raise ValueError('Task revision changed. Reopen the task and review the latest instructions.')
                 task = KB.get_task(conn, task_id)
                 if task.status in ['done', 'archived']:
                     raise ValueError('Task already completed; send a new request without task_id')
@@ -1512,7 +1519,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('JSON object required')
             if self.path in ['/api/chat','/api/chat/stream']:
                 kwargs={'text':data.get('text'),'conversation':data.get('conversation'),'repo':data.get('repo', '' if data.get('workflow') == 'ask' else 'demo'),
-                        'task_id':data.get('task_id'),'override':data.get('override'),'workflow':data.get('workflow'),
+                        'task_id':data.get('task_id'),'expected_revision':data.get('expected_revision'),'override':data.get('override'),'workflow':data.get('workflow'),
                         'reasoning_effort':data.get('reasoning_effort'),'fast_mode':data.get('fast_mode',False),'projects':data.get('projects'),
                         'project_dependencies':data.get('project_dependencies'),'project_instructions':data.get('project_instructions')}
                 if self.path.endswith('/stream'):return self.stream_chat(kwargs)

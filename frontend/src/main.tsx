@@ -5,10 +5,11 @@ import { createRoot } from "react-dom/client";
 import { Button } from "./vendor/Button";
 import { api, stream, type Task, type Snapshot } from "./api";
 import { Prose, Json, Structured } from "./renderers";
-import { AgentSettings } from "./AgentSettings";
+import {SettingsView} from "./features/SettingsView";
+import {ComposerPicker} from "./components/ComposerPicker";
 
-import {AppearanceControl,useAppearance} from "./components/Appearance";
-import {Badge,EmptyState,Icon,Modal,PageHeading,Panel,TaskCard} from "./components/System";
+import {useAppearance} from "./components/Appearance";
+import {Icon,Modal,TaskCard} from "./components/System";
 import {Topbar,Sidebar,type Page} from "./components/WorkspaceShell";
 import {CommandMenu} from "./components/CommandMenu";
 import {ChatWelcome} from "./features/ChatWelcome";
@@ -33,6 +34,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const [historyBusy,setHistoryBusy]=useState(false),[nextOffset,setNextOffset]=useState<number|null|undefined>(undefined);
   const navigationSerial=useRef(0),draftSerial=useRef(0),historySerial=useRef(0);
   const inputRef=useRef<HTMLTextAreaElement>(null), draftByThread=useRef(new Map<string,string>());
+  const [revision,setRevision]=useState<{id:string;conversation:string;repo:string;title:string;revision:number;workflow:string}|null>(null);
   const [submission,setSubmission]=useState<{owner:string;text:string}|null>(null);
   const [token, setToken] = useState(sessionStorage.getItem("pawToken") || ""),
     [entry, setEntry] = useState(""),
@@ -152,6 +154,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     if(drawer)focusMainAfterMenu.current=true;setDrawer(false);setPage(next);
   }
   function choose(id: string, restoredDraft?:string) {
+    if(id!==viewScope.current.conversation)setRevision(null);
     if(id!==viewScope.current.conversation||restoredDraft!==undefined){draftSerial.current++;setPrompt(restoredDraft??draftByThread.current.get(id)??"");}
     navigationSerial.current++;
     if (!id) {
@@ -184,6 +187,17 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const conversations=[...(s?.conversations||[]),...olderConversations.filter(c=>!s?.conversations.some(x=>x.id===c.id))];
   const unread=s ? s.notification_unread_total ?? s.notifications.filter(n=>n.seen===0||n.seen===false).length : undefined;
   const windowOffset=nextOffset===undefined ? s?.task_next_offset===undefined ? (s&&s.task_total>100?100:null) : s.task_next_offset : nextOffset;
+  const revisionTarget=revision?.conversation===conversation?revision:null;
+  const revisionCurrent=revisionTarget?tasks.find(t=>t.id===revisionTarget.id):undefined;
+  const revisionFresh=!!revisionTarget&&revisionCurrent?.status==="triage"&&revisionCurrent.revision===revisionTarget.revision;
+  function enterTaskThread(t:Task){
+    choose(t.conversation);setSelected(null);
+    if(t.status==="triage"){
+      chooseIntent("task");setAdditionalRepos([]);if(t.repo)setRepo(t.repo);
+      setRevision({id:t.id,conversation:t.conversation,repo:t.repo||"",title:t.title,revision:t.revision,workflow:t.route.workflow||"single"});
+      requestAnimationFrame(()=>inputRef.current?.focus());
+    }
+  }
   function openTask(id:string){navigationSerial.current++;setSelected(id);setDrawer(false);setError("");}
   const notice=error||connectionError;
   function card(t:Task){return <TaskCard key={t.id} task={t} onOpen={openTask}/>;}
@@ -216,6 +230,10 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
         {
           text: prompt,
           conversation: conversation || null,
+          ...(revisionTarget?{
+            task_id:revisionTarget.id,expected_revision:revisionTarget.revision,
+            repo:revisionTarget.repo,workflow:revisionTarget.workflow,
+          }:{
           repo: intent === "ask" ? "" : repo,
           projects: selectedProjects,
           project_dependencies: selectedProjects && Object.fromEntries(Object.entries(projectDependencies)
@@ -226,6 +244,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           override: model ? route + "|" + model : route,
           reasoning_effort: selectedEffort || undefined,
           fast_mode: canFast && fast,
+          }),
         },
         (e) => {
           if (controller.signal.aborted) return;
@@ -236,6 +255,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           if (e.type === "error") throw Error(e.error);
           if (e.type === "result") {
             received = true;
+            if(revisionTarget)setRevision(current=>current?.id===revisionTarget.id&&current.revision===revisionTarget.revision?null:current);
             if(dispatch===navigationSerial.current&&viewScope.current.page==="Chat"&&source===viewScope.current.conversation){
               const latestDraft=draftByThread.current.get(source)||"";
               const keep=draft===draftSerial.current&&latestDraft===submitted?"":latestDraft;
@@ -265,7 +285,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   }
   const linkedMessages=new Set<string>();
   function newDraft(kind:"ask"|"task",example?:string){
-    choose("");chooseIntent(kind);
+    choose("");setRevision(null);chooseIntent(kind);
     if(example&&!(draftByThread.current.get("")||"").trim()){draftByThread.current.set("",example);setPrompt(example);draftSerial.current++;}
     requestAnimationFrame(()=>inputRef.current?.focus());
   }
@@ -338,7 +358,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const projectPicker = useRef<HTMLDetailsElement>(null);
   const canAddProjects = (workflow === "single" || workflow === "team") && repositories.includes(repo) && repositories.length > 1;
   const multiProjectRepos = canAddProjects ? repositories.filter((name) => name !== repo && additionalRepos.includes(name)) : [];
-  const canSend = Boolean(s && !busy && prompt.trim() && !chooseModel && (intent === "ask" || repo));
+  const canSend = Boolean(s && !busy && prompt.trim() && (revisionTarget?revisionFresh:!chooseModel&&(intent==="ask"||repo)));
   return (
     <>
       <div className={drawer ? "shell sidebar-open" : "shell"}>
@@ -437,79 +457,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
             {page==="Tasks"&&<TasksView all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
             {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={async()=>{await api(token,"/api/models?refresh=1");await refresh();}} settings={()=>navigate("Settings")}/>}
             {page==="Knowledge"&&<KnowledgeView model={knowledge} snapshot={s} token={token} action={action} open={openTask}/>}
-            {page === "Settings" && (
-              <>
-                <PageHeading label="Preferences" title="Settings" description="Make this workspace yours. Provider access and delivery permissions stay explicit."/>
-                <Panel icon="sun" title="Display" description="Choose how Syntropic looks on this device."><AppearanceControl mode={theme.mode} change={theme.change}/></Panel>
-                <section className="card preference-panel" aria-labelledby="workspace-preferences">
-                <h2 id="workspace-preferences">Workspace preferences</h2>
-                <p className="subtle">Changes here save immediately.</p>
-                <label>
-                  Default Ask routing
-                  <select
-                    value={s?.settings.routing || "auto"}
-                    onChange={(e) =>
-                      action("/api/settings", { routing: e.target.value })
-                    }
-                  >
-                    {[
-                      "auto",
-                      "local-only",
-                      "codex-chatgpt",
-                      "claude-subscription",
-                      "glm-coding-plan",
-                      "dsh-local",
-                    ].map((x) => (
-                      <option key={x} value={x}>{runtimeName(x)}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={s?.settings.review_before_done || false}
-                    onChange={(e) =>
-                      action("/api/settings", {
-                        review_before_done: e.target.checked,
-                      })
-                    }
-                  />{" "}
-                  Review verified changes before completion
-                </label>
-                <Button
-                  onClick={async () => {
-                    if ("Notification" in window)
-                      await Notification.requestPermission();
-                  }}
-                >
-                  Enable browser alerts
-                </Button>
-                </section>
-                <details className="card settings-advanced">
-                <summary>Providers, agents, and delivery</summary>
-                <AgentSettings
-                  value={s?.settings.orchestration}
-                  inventory={s?.registry.providers || []}
-                  runtimes={s?.registry.runtimes || []}
-                  repositories={s?.resources.repositories || []}
-                  save={(orchestration) => action("/api/settings", { orchestration })}
-                  refreshModels={async () => { await api(token, "/api/models?refresh=1"); await refresh(); }}
-                />
-                </details>
-                <details className="card">
-                  <summary>Remote setup and configuration</summary>
-                  <p>Private remote setup: <code>python3 ops.py remote</code>. Requires Tailscale Serve and token authentication.</p>
-                  <Json value={s?.settings} label="Current settings" />
-                </details>
-                <Button
-                  onClick={() => {
-                    disconnect();
-                  }}
-                >
-                  Sign out
-                </Button>
-              </>
-            )}
+            {page==="Settings"&&<SettingsView snapshot={s} theme={theme} token={token} refresh={refresh} action={action} runtimeName={runtimeName} disconnect={()=>disconnect()}/>}
           </main>
           {page === "Chat" && (
             <div className="composer-area">
@@ -538,12 +486,15 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   }}
                   required
                 />
-                {(intent==="task"||route!=="auto"||effortLabel)&&<div className="request-context" aria-label="Current request options">
+                {revisionTarget&&<section className="revision-context" aria-label="Revision target"><span className="icon-tile"><Icon name="branch"/></span><div><small>Revising task · {revisionTarget.repo} · revision {revisionTarget.revision}</small><strong>{revisionTarget.title}</strong>
+                  <small>{revisionFresh?"This updates the existing task and keeps its route and worktree.":"The task changed. Open its current state before submitting."}</small></div>
+                  <Button variant="outline" disabled={busy} size="sm" onClick={()=>setRevision(null)}>Leave revision</Button></section>}
+                {!revisionTarget&&(intent==="task"||route!=="auto"||effortLabel)&&<div className="request-context" aria-label="Current request options">
                   {intent==="task"&&<span><Icon name="repo" size={12}/>{repo==="__project_alias__"?"Match project to request":repo||"No repository configured"}</span>}
                   <span><Icon name="models" size={12}/>{modelLabel}</span>{effortLabel&&<span><Icon name="pulse" size={12}/>{effortName(effortLabel)} effort{fast&&canFast?" · Fast":""}</span>}
                 </div>}
                 <div className="composer-footer">
-                  <div className="intent-control" role="group" aria-label="Message intent">
+                  {!revisionTarget&&<><div className="intent-control" role="group" aria-label="Message intent">
                     <Button aria-pressed={intent === "ask"} disabled={busy} onClick={() => chooseIntent("ask")}>Ask</Button>
                     <Button aria-pressed={intent === "task"} disabled={busy} onClick={() => chooseIntent("task")}>Run task</Button>
                   </div>
@@ -571,18 +522,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                     </select>
                   </label>
                   {canAddProjects && (
-                    <details className="project-picker" ref={projectPicker}
-                      onBlur={(e) => {
-                        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape" && e.currentTarget.open) {
-                          e.preventDefault();
-                          e.currentTarget.open = false;
-                          e.currentTarget.querySelector("summary")?.focus();
-                        }
-                      }}>
-                      <summary>{multiProjectRepos.length ? `${multiProjectRepos.length + 1} projects` : "Add projects"}</summary>
+                    <ComposerPicker className="project-picker" detailsRef={projectPicker} title="Project options" summary={multiProjectRepos.length?(multiProjectRepos.length+1)+" projects":"Add projects"}>
                       <fieldset className="model-panel project-panel">
                         <legend className="sr-only">Additional repositories</legend>
                         <div className="picker-identity"><small>Primary repository</small><strong>{repo}</strong></div>
@@ -620,25 +560,11 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                           </details>
                         ))}
                       </fieldset>
-                    </details>
+                    </ComposerPicker>
                   )}
                   </div>}
-                  <details
-                    className="model-picker"
-                    onBlur={(e) => {
-                      if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" && e.currentTarget.open) {
-                        e.preventDefault();
-                        e.currentTarget.open = false;
-                        e.currentTarget.querySelector("summary")?.focus();
-                      }
-                    }}
-                  >
-                    <summary aria-label="Model and effort" aria-describedby="model-identity" title={modelLabel}>
-                      <Icon name="models" size={14}/><span>Model</span>
-                    </summary>
+                  <ComposerPicker className="model-picker" title="Model options" label="Model and effort" description="model-identity" hint={modelLabel}
+                    summary={<><Icon name="models" size={14}/><span>Model</span></>}>
                     <div className="model-panel" role="group" aria-label="Model and effort settings">
                       <div className="picker-identity"><small>Selected model</small><strong>{modelLabel}</strong></div>
                       <label className="model-field">Runtime
@@ -675,32 +601,22 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                       {runtime?.auto_compact_tokens && <small>Auto-compact up to {runtime.auto_compact_tokens / 1000}k tokens</small>}
                       {workflow === "team" && <small>Planner and Reviewer use their selections in Settings.</small>}
                     </div>
-                  </details>
+                  </ComposerPicker>
                   <span className="sr-only" id="model-identity">{modelLabel}</span>
                   {(availableEfforts.length > 0 || canFast) && (
-                    <details className="model-picker effort-picker"
-                      onBlur={(event) => {
-                        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key !== "Escape" || !event.currentTarget.open) return;
-                        event.preventDefault();
-                        event.currentTarget.open = false;
-                        event.currentTarget.querySelector("summary")?.focus();
-                      }}>
-                      <summary aria-label="Quick effort" aria-describedby="current-effort" title={effortName(effortLabel)+" effort"}>
-                        <Icon name="pulse" size={14}/><span>Effort</span>
-                        <span id="current-effort" className="sr-only">{effortName(effortLabel)}{fast&&canFast?" · Fast mode on":""}</span>
-                      </summary>
+                    <ComposerPicker className="model-picker effort-picker" title="Reasoning options" label="Quick effort" description="current-effort" hint={effortName(effortLabel)+" effort"}
+                      summary={<><Icon name="pulse" size={14}/><span>Effort</span>
+                        <span id="current-effort" className="sr-only">{effortName(effortLabel)}{fast&&canFast?" · Fast mode on":""}</span></>}>
                       <div className="model-panel" role="group" aria-label="Quick effort settings">{effortControl()}</div>
-                    </details>
+                    </ComposerPicker>
                   )}
+                  </>}
                   <Button
                     type={replyHere ? "button" : "submit"}
                     className="composer-send"
                     disabled={!replyHere && !canSend}
-                    aria-label={replyHere ? "Stop waiting" : intent === "ask" ? "Send message" : "Queue task"}
-                    title={replyHere ? "Stop waiting for this reply" : intent === "ask" ? "Send question" : "Queue task"}
+                    aria-label={replyHere ? "Stop waiting" : revisionTarget ? "Submit revision" : intent === "ask" ? "Send message" : "Queue task"}
+                    title={replyHere ? "Stop waiting for this reply" : revisionTarget ? "Send updated instructions to this task" : intent === "ask" ? "Send question" : "Queue task"}
                     aria-keyshortcuts={replyHere ? undefined : "Control+Enter Meta+Enter"}
                     onClick={replyHere ? (e) => {
                       e.preventDefault();
@@ -763,7 +679,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
         </Modal>
       )}
       {task && <TaskInspector key={task.id+":"+task.revision} task={task} related={relatedTasks} token={token} error={notice} action={action}
-        open={openTask} onConversation={()=>{choose(task.conversation);setSelected(null);}} close={()=>{setError("");setSelected(null);}}/>}
+        open={openTask} onConversation={()=>enterTaskThread(task)} close={()=>{setError("");setSelected(null);}}/>}
       {notifications && <Notifications snapshot={s} unread={unread} error={notice} close={()=>{setError("");setNotifications(false);}} open={openTask} mark={()=>action("/api/notifications/seen",{})}/>}
     </>
   );

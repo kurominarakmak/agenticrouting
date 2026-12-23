@@ -2,6 +2,10 @@ import { Component, lazy, Suspense, type ReactNode } from "react";
 const RichProse = lazy(() =>
   import("./prose").then((m) => ({ default: m.Prose })),
 );
+function PlainProse({text}:{text:string}){
+  // Never run another Markdown parser while loading or retrying the rich-only chunk.
+  return <div className="plain-prose">{text}</div>;
+}
 class RichTextBoundary extends Component<
   { text: string; children: ReactNode },
   { failed: boolean }
@@ -13,7 +17,7 @@ class RichTextBoundary extends Component<
   render() {
     return this.state.failed ? (
       <>
-        <pre>{this.props.text}</pre>
+        <PlainProse text={this.props.text}/>
         <p role="status">
           Rich formatting is unavailable. Your workspace and saved work remain
           accessible.
@@ -30,7 +34,7 @@ class RichTextBoundary extends Component<
 export function Prose({ text }: { text: string }) {
   return (
     <RichTextBoundary text={text}>
-      <Suspense fallback={<pre>{text}</pre>}>
+      <Suspense fallback={<PlainProse text={text}/>}>
         <RichProse text={text} />
       </Suspense>
     </RichTextBoundary>

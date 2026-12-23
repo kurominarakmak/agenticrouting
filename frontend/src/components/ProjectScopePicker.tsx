@@ -20,6 +20,26 @@ interface ProjectScopePickerProps {
 /** Expose precise, editable per-project scope; the compact composer summary is read-only. */
 export function ProjectScopePicker({
   detailsRef,
+  ...scope
+}: ProjectScopePickerProps) {
+  return (
+    <ComposerPicker
+      className="project-picker"
+      detailsRef={detailsRef}
+      title="Project options"
+      lazy
+      summary={
+        scope.additional.length
+          ? scope.additional.length + 1 + " projects"
+          : "Add projects"
+      }
+    >
+      <ProjectScopeForm {...scope} />
+    </ComposerPicker>
+  );
+}
+
+function ProjectScopeForm({
   primary,
   available,
   additional,
@@ -28,52 +48,43 @@ export function ProjectScopePicker({
   onSelection,
   onDependency,
   onInstructions,
-}: ProjectScopePickerProps) {
+}: Omit<ProjectScopePickerProps, "detailsRef">) {
   const selected = [primary, ...additional];
   return (
-    <ComposerPicker
-      className="project-picker"
-      detailsRef={detailsRef}
-      title="Project options"
-      summary={
-        additional.length ? selected.length + " projects" : "Add projects"
-      }
-    >
-      <fieldset className="model-panel project-panel">
-        <legend className="sr-only">Additional repositories</legend>
-        <div className="picker-identity">
-          <small>Primary repository</small>
-          <strong>{primary}</strong>
-        </div>
-        <p>Each project gets its own patch and approvals.</p>
-        {available
-          .filter((name) => name !== primary)
-          .map((name) => (
-            <label key={name}>
-              <input
-                type="checkbox"
-                checked={additional.includes(name)}
-                onChange={(e) => onSelection(name, e.target.checked)}
-              />
-              {name}
-            </label>
-          ))}
-        {additional.length > 0 &&
-          selected.map((name) => (
-            <ProjectRuleEditor
-              key={name}
-              name={name}
-              selected={selected}
-              rule={{
-                upstream: dependencies[name] || "",
-                instructions: instructions[name] || "",
-              }}
-              onUpstream={(value) => onDependency(name, value)}
-              onNote={(value) => onInstructions(name, value)}
+    <fieldset className="model-panel project-panel">
+      <legend className="sr-only">Additional repositories</legend>
+      <div className="picker-identity">
+        <small>Primary repository</small>
+        <strong>{primary}</strong>
+      </div>
+      <p>Each project gets its own patch and approvals.</p>
+      {available
+        .filter((name) => name !== primary)
+        .map((name) => (
+          <label key={name}>
+            <input
+              type="checkbox"
+              checked={additional.includes(name)}
+              onChange={(e) => onSelection(name, e.target.checked)}
             />
-          ))}
-      </fieldset>
-    </ComposerPicker>
+            {name}
+          </label>
+        ))}
+      {additional.length > 0 &&
+        selected.map((name) => (
+          <ProjectRuleEditor
+            key={name}
+            name={name}
+            selected={selected}
+            rule={{
+              upstream: dependencies[name] || "",
+              instructions: instructions[name] || "",
+            }}
+            onUpstream={(value) => onDependency(name, value)}
+            onNote={(value) => onInstructions(name, value)}
+          />
+        ))}
+    </fieldset>
   );
 }
 

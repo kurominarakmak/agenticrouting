@@ -17,6 +17,7 @@ type Props = {
   summary: ReactNode;
   children: ReactNode;
   detailsRef?: RefObject<HTMLDetailsElement>;
+  lazy?: boolean;
 };
 
 /** Keep native disclosure semantics when anchored; use a focus-contained sheet when the viewport cannot accommodate one. */
@@ -29,6 +30,7 @@ export function ComposerPicker({
   summary,
   children,
   detailsRef,
+  lazy = false,
 }: Props) {
   const fallback = useRef<HTMLDetailsElement>(null),
     ref = detailsRef || fallback;
@@ -83,7 +85,9 @@ export function ComposerPicker({
               document.body,
             )
           : null
-        : children}
+        : !lazy || open
+          ? children
+          : null}
     </details>
   );
 }

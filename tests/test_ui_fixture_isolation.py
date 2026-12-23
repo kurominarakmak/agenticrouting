@@ -1,4 +1,5 @@
 """A reproducible browser run must not touch an operator's workspace, tokens, or endpoints."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import check_workspace_ui as runner
+# Hermes imports a top-level tools package *after* unittest discovery. Loading
+# this project's launcher by module name would reserve that name in sys.modules.
+_spec = importlib.util.spec_from_file_location(
+    "syntropic_ui_fixture_runner", Path(__file__).resolve().parents[1] / "tools" / "check_workspace_ui.py")
+assert _spec and _spec.loader
+runner = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(runner)
 
 class BrowserHarnessTests(unittest.TestCase):
     def test_shadow_uses_tracked_runtime_and_generated_config_not_personal_files(self):

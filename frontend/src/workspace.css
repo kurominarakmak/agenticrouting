@@ -1927,3 +1927,40 @@ dialog {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.failure-evidence {
+  padding: 14px 0;
+  margin: 10px 0;
+  border-block: 1px solid var(--edge);
+}
+.failure-evidence .record-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--warn);
+}
+.failure-evidence .record-heading h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+}
+.failure-evidence p {
+  margin: 9px 0;
+  overflow-wrap: anywhere;
+}
+.failure-evidence .failure-reason {
+  color: var(--secondary);
+}
+.failure-result {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.failure-result small {
+  color: var(--muted);
+}
+.failure-result:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 5px;
+}

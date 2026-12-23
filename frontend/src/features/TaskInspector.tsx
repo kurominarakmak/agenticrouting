@@ -12,6 +12,7 @@ import { Json, Structured } from "../renderers";
 import { Button } from "../vendor/Button";
 import { EventTimeline } from "../EventTimeline";
 import { PatchReview } from "./PatchReview";
+import { FailureEvidence, listedReceipt } from "./FailureEvidence";
 import { VerifiedFixForm } from "./VerifiedFixForm";
 const taskActions: Record<string, string> = {
   approve: "Approve execution",
@@ -80,11 +81,18 @@ export function TaskInspector({
       if (n === seq.current) setArtifact({ path, text });
     } catch (e) {
       if (n === seq.current)
-        setReadError("Could not read this artifact. " + String(e));
+        setReadError(
+          "Could not read this artifact. " +
+            (e instanceof Error
+              ? e.message
+              : "Check the current task and try again."),
+        );
     } finally {
       if (n === seq.current) setReading(false);
     }
   }
+  const stopped = task.status === "failed" || task.status === "blocked";
+  const failureReceipt = stopped ? listedReceipt(task) : undefined;
   const missingPreparedEvidence =
     task.status === "review" &&
     (task.route.task_kind === "coding" ||
@@ -113,12 +121,13 @@ export function TaskInspector({
             </span>
           )}
         </div>
-        {task.activity && (
-          <p>
-            <span className="subtle">Last task update: </span>
-            {task.activity}
-          </p>
-        )}
+        {task.activity &&
+          (!stopped || task.activity.trim() !== task.error?.trim()) && (
+            <p>
+              <span className="subtle">Last task update: </span>
+              {task.activity}
+            </p>
+          )}
       </div>
       {task.route.upstream_repo && (
         <p>Upstream repository · {task.route.upstream_repo}</p>
@@ -171,6 +180,15 @@ export function TaskInspector({
           </Button>
         </section>
       )}
+      {stopped && (
+        <FailureEvidence
+          key={[task.id, task.revision, failureReceipt].join(":")}
+          task={task}
+          token={token}
+          receiptPath={failureReceipt}
+          openOutput={openArtifact}
+        />
+      )}
       {reading && <p role="status">Reading artifact…</p>}
       {artifact && (
         <section
@@ -205,7 +223,7 @@ export function TaskInspector({
           </Button>
         </section>
       )}
-      {task.error && <p role="alert">{task.error}</p>}
+      {task.error && !stopped && <p role="alert">{task.error}</p>}
       <div className="toolbar">
         <Button onClick={onConversation}>
           {task.status === "triage"

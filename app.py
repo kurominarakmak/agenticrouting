@@ -1374,6 +1374,7 @@ def snapshot(conversation=None,offset=0,include_task=None):
             tasks.append(task)
         conversations=[dict(row)|{'title':(conn.execute("SELECT text FROM paw_messages WHERE conversation=? AND role='user' ORDER BY id LIMIT 1",(row['id'],)).fetchone() or ['New conversation'])[0][:80]} for row in conn.execute('SELECT * FROM paw_conversations ORDER BY created DESC LIMIT 50')]
         notifications=[dict(r) for r in conn.execute('SELECT * FROM paw_notifications ORDER BY id DESC LIMIT 50')]
+        unread_total=conn.execute('SELECT COUNT(*) FROM paw_notifications WHERE seen=0').fetchone()[0]
         routing_history=[dict(r)|{'decision':json.loads(r['decision'])} for r in conn.execute('SELECT * FROM paw_routing ORDER BY id DESC LIMIT 50')]
         messages = [dict(row) for row in conn.execute('SELECT * FROM paw_messages WHERE conversation=? ORDER BY id', (conversation,))] if conversation else []
         agent_calls = [dict(row) for row in conn.execute(
@@ -1384,7 +1385,8 @@ def snapshot(conversation=None,offset=0,include_task=None):
     heartbeat = STATE / 'heartbeat'
     age = time.time() - float(heartbeat.read_text()) if heartbeat.exists() else None
     with db() as c:task_total=c.execute('SELECT COUNT(*) FROM paw_jobs').fetchone()[0];conversation_total=c.execute('SELECT COUNT(*) FROM paw_conversations').fetchone()[0]
-    return {'tasks':tasks,'task_total':task_total,'conversation_total':conversation_total,'conversations':conversations,'conversation':conversation or '',
+    return {'tasks':tasks,'task_total':task_total,'task_next_offset':offset+100 if offset+100<task_total else None,
+            'notification_unread_total':unread_total,'conversation_total':conversation_total,'conversations':conversations,'conversation':conversation or '',
             'messages':messages,'agent_calls':agent_calls,
             'worker': {'online': age is not None and age < 45, 'heartbeat_age_seconds': age},
             'settings':services.settings(),'notifications':notifications,'routing_history':routing_history,

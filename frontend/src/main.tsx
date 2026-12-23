@@ -1,19 +1,25 @@
 import { EffortControl, effortName } from "./EffortControl";
 import { AgentActivity } from "./AgentActivity";
 import { EventTimeline } from "./EventTimeline";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Button } from "./vendor/Button";
 import { api, stream, type Task, type Snapshot, type PreparedDelivery } from "./api";
 import { Prose, Json, Structured } from "./renderers";
 import { AgentSettings } from "./AgentSettings";
 
+import {AppearanceControl,useAppearance} from "./components/Appearance";
+import {Badge,EmptyState,Icon,Modal,PageHeading,Panel,TaskCard} from "./components/System";
+import {Topbar,Sidebar,type Page} from "./components/WorkspaceShell";
+import {CommandMenu} from "./components/CommandMenu";
+import {ChatWelcome} from "./features/ChatWelcome";
+import {TasksView} from "./features/TasksView";
+import {ModelsView} from "./features/ModelsView";
+import {ToolConnection} from "./features/ToolConnection";
+import {ApiError} from "./api";
+import "./tokens.css";
 import "./style.css";
-const columns = ["To Do", "In Progress", "In Review", "Blocked", "Done"];
-const taskFilters = {
-  all: "All statuses", active: "Active", failed: "Failed", cancelled: "Cancelled",
-  paused: "Paused", awaiting_approval: "Awaiting approval", done: "Completed",
-};
+import "./workspace.css";
 type KnowledgeMatch = { id: string; path: string; ordinal: number; text: string };
 
 const workflowLabels = {
@@ -27,62 +33,17 @@ const taskActions: Record<string, string> = {
   approve: "Approve execution", accept_review: "Accept verified changes",
   retry: "Retry task", resume: "Resume task", pause: "Pause task", cancel: "Cancel task",
 };
-const pages = [
-  "Chat",
-  "Tasks",
-  "Knowledge",
-  "Models / Harnesses",
-  "Settings",
-] as const;
-type Page = (typeof pages)[number];
 type SavedFix = {
   task_id: string; revision: number; repo: string; scope: "project" | "global";
   share_frontier: boolean; symptom: string; cause: string; fix: string; check: string;
 };
-function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "ready" | "attention" }) {
-  return <span className="badge" data-tone={tone}>{children}</span>;
-}
-function Modal({
-  title,
-  close,
-  error,
-  children,
-}: {
-  title: string;
-  close?: () => void;
-  error?: string;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    const opener = document.activeElement;
-    dialog?.showModal();
-    return () => {
-      dialog?.close();
-      if (opener instanceof HTMLElement && opener.isConnected) requestAnimationFrame(() => opener.focus());
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      onCancel={(e) => {
-        e.preventDefault();
-        close?.();
-      }}
-      aria-label={title}
-      className={close ? undefined : "connect-dialog"}
-    >
-      <div className="dialog-header">
-        <h2>{title}</h2>
-        {close && <Button onClick={close} aria-label="Close dialog">Close</Button>}
-      </div>
-      {error && <p role="alert" className="notice">{error}</p>}
-      {children}
-    </dialog>
-  );
-}
-function App() {
+function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNotice:string}) {
+  const theme=useAppearance(),[searchOpen,setSearchOpen]=useState(false);
+  const [historyBusy,setHistoryBusy]=useState(false),[nextOffset,setNextOffset]=useState<number|null|undefined>(undefined);
+  const [knowledgeBusy,setKnowledgeBusy]=useState(false);
+  const knowledgeSerial=useRef(0),navigationSerial=useRef(0),draftSerial=useRef(0),artifactSerial=useRef(0),historySerial=useRef(0);
+  const inputRef=useRef<HTMLTextAreaElement>(null);
+  const [unreadPending,setUnreadPending]=useState(false);
   const [token, setToken] = useState(sessionStorage.getItem("pawToken") || ""),
     [entry, setEntry] = useState(""),
     [s, setS] = useState<Snapshot | null>(null),
@@ -91,7 +52,7 @@ function App() {
     ),
     [page, setPage] = useState<Page>("Chat"),
     [selected, setSelected] = useState<string | null>(null),
-    [error, setError] = useState(""),
+    [error, setError] = useState(authNotice),
     [connectionError, setConnectionError] = useState(""),
     [busy, setBusy] = useState(false),
     [live, setLive] = useState(""),
@@ -110,26 +71,28 @@ function App() {
     [drawer, setDrawer] = useState(false),
     [notifications, setNotifications] = useState(false),
     [activityPreference, setShowActivity] = useState<boolean | null>(null),
-    [filter, setFilter] = useState("all"),
-    [query, setQuery] = useState(""),
     [knowledgeQuery, setKnowledgeQuery] = useState(""),
     [knowledgeSection, setKnowledgeSection] = useState<"files" | "fixes" | "notes">("files"),
     [savedFixes, setSavedFixes] = useState<SavedFix[] | null>(null),
     [savedFixError, setSavedFixError] = useState(""),
     [knowledgeMatches, setKnowledgeMatches] = useState<KnowledgeMatch[] | null>(null),
-    [toolDiscovery, setToolDiscovery] = useState<{ server: string; result: unknown } | null>(null),
-    [artifact, setArtifact] = useState<{ path: string; text: string } | null>(
+    [artifactRecord, setArtifact] = useState<{ path: string; text: string; owner:string } | null>(
       null,
     ),
     [history, setHistory] = useState<Task[]>([]),
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
     >([]);
+  const viewScope=useRef({token,conversation,selected,page});viewScope.current={token,conversation,selected,page};
+  const sameRequest=(owner:typeof viewScope.current)=>{const now=viewScope.current;return owner.token===now.token&&owner.conversation===now.conversation&&owner.selected===now.selected;};
   const showActivity = activityPreference ?? (Boolean(conversation) && window.matchMedia("(min-width: 1080px)").matches);
   useEffect(() => setArtifact(null), [selected]);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (e.key === "Escape") setDrawer(false);
+      if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&viewScope.current.token&&!document.querySelector("dialog[open]")) {
+        e.preventDefault();setDrawer(false);setSearchOpen(true);
+      }
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
@@ -160,7 +123,7 @@ function App() {
   const lastNotification = useRef(0);
   const latest = useRef(0);
   async function refresh() {
-    if (!token) return;
+    const owner={token,conversation,selected,page};if (!token||!sameRequest(owner)) return;
     const n = ++latest.current;
     try {
       const data = await api<Snapshot>(
@@ -169,7 +132,7 @@ function App() {
           encodeURIComponent(conversation) +
           (selected ? "&task=" + encodeURIComponent(selected) : ""),
       );
-      if (n === latest.current) {
+      if (n === latest.current && sameRequest(owner)) {
         if (
           data.settings.notifications &&
           lastNotification.current &&
@@ -190,17 +153,17 @@ function App() {
           : (data.resources.repositories[0] || ""));
         setConnectionError("");
       }
-    } catch {
-      if (n === latest.current) setConnectionError("Could not refresh the workspace. Reconnecting…");
+    } catch (e) {
+      if(n!==latest.current||!sameRequest(owner))return;
+      if(e instanceof ApiError && e.status===401){disconnect("Your session expired. Reconnect with your current service token.");return;}
+      setConnectionError("Could not refresh the workspace. Reconnecting…");
     }
   }
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 2500);
-    return () => {
-      clearInterval(id);
-      latest.current++;
-    };
+    let stopped=false,id:number|undefined;
+    async function poll(){await refresh();if(!stopped)id=window.setTimeout(poll,2500);}
+    void poll();
+    return ()=>{stopped=true;window.clearTimeout(id);latest.current++;};
   }, [token, conversation, selected]);
   useEffect(() => {
     if (page !== "Knowledge" || knowledgeSection !== "fixes" || !token) return;
@@ -214,15 +177,19 @@ function App() {
     return () => { current = false; };
   }, [page, knowledgeSection, token]);
 
+  function navigate(next:Page) {
+    navigationSerial.current++;knowledgeSerial.current++;setKnowledgeBusy(false);
+    if(drawer)focusMainAfterMenu.current=true;setDrawer(false);setPage(next);
+  }
   function choose(id: string) {
+    navigationSerial.current++;
     if (!id) {
       chooseIntent("ask");
     }
     setConversation(id);
     if (drawer) focusMainAfterMenu.current = true;
     localStorage.setItem("pawConversation", id);
-    setPage("Chat");
-    setDrawer(false);
+    setPage("Chat");setDrawer(false);
   }
   async function action(path: string, data: unknown) {
     setError("");
@@ -242,40 +209,29 @@ function App() {
       (t) => !["done", "archived", "cancelled"].includes(t.status),
     ),
     task = tasks.find((t) => t.id === selected);
-  const filteredTasks = tasks.filter((t) =>
-    (filter === "all" || (filter === "active" ? active.includes(t) : t.status === filter)) &&
-    (t.title + " " + t.id + " " + (t.repo ?? "")).toLowerCase().includes(query.trim().toLowerCase()),
-  );
   const attention = active.filter((t) => ["awaiting_approval", "review", "blocked", "failed", "triage"].includes(t.status));
-  const attentionConversations = new Set(attention.map((t) => t.conversation));
+  const conversations=[...(s?.conversations||[]),...olderConversations.filter(c=>!s?.conversations.some(x=>x.id===c.id))];
+  const unread=s ? s.notification_unread_total ?? s.notifications.filter(n=>n.seen===0||n.seen===false).length : undefined;
+  const windowOffset=nextOffset===undefined ? s?.task_next_offset===undefined ? (s&&s.task_total>100?100:null) : s.task_next_offset : nextOffset;
+  function openTask(id:string){navigationSerial.current++;setSelected(id);setDrawer(false);setError("");}
+  const artifactKey=task ? task.id+":"+task.revision : "";
+  const artifactOwner=useRef(artifactKey);artifactOwner.current=artifactKey;
+  const artifact=artifactRecord?.owner===artifactKey ? artifactRecord : null;
   const notice = error || connectionError;
   const artifactOutput = useRef<HTMLElement>(null);
   useEffect(() => {
     if (artifact) artifactOutput.current?.focus();
   }, [artifact]);
   async function openArtifact(path: string) {
-    setError("");
-    try {
-      setArtifact({ path, text: await api<string>(token, "/api/artifact?path=" + encodeURIComponent(path)) });
-    } catch (e) {
-      setError("Could not open this artifact. " + String(e));
-    }
+    const owner=artifactKey,n=++artifactSerial.current;
+    setError("");setArtifact(null);
+    try {const text=await api<string>(token,"/api/artifact?path="+encodeURIComponent(path));
+      if(n===artifactSerial.current&&owner===artifactOwner.current)setArtifact({path,text,owner});
+    } catch(e){if(n===artifactSerial.current&&owner===artifactOwner.current)setError("Could not open this artifact. "+String(e));}
   }
-  function card(t: Task) {
-    return (
-      <Button
-        key={t.id}
-        data-task-id={t.id}
-        className="task-card"
-        onClick={() => { setError(""); setSelected(t.id); }}
-      >
-        <h3>{t.title}</h3>
-        {t.repo && <small className="task-repo">{t.repo}</small>}
-        <p>{t.activity}</p>
-      </Button>
-    );
-  }
+  function card(t:Task){return <TaskCard key={t.id} task={t} onOpen={openTask}/>;}
   const pendingReply = useRef<AbortController | null>(null);
+  useEffect(()=>()=>{pendingReply.current?.abort();artifactSerial.current++;historySerial.current++;knowledgeSerial.current++;},[]);
   function stopWaiting() {
     pendingReply.current?.abort();
     pendingReply.current = null;
@@ -287,7 +243,8 @@ function App() {
 
   async function send() {
     if (!canSend || pendingReply.current) return;
-    const controller = new AbortController();
+    const controller = new AbortController(), dispatch=navigationSerial.current, draft=draftSerial.current;
+    const submitted=prompt, source=conversation;
     pendingReply.current = controller;
     setBusy(true);
     setLive(multiProjectRepos.length ? "Creating repository tasks…" : "Selecting a compatible runtime…");
@@ -322,8 +279,10 @@ function App() {
           if (e.type === "error") throw Error(e.error);
           if (e.type === "result") {
             received = true;
-            choose(e.data.conversation);
-            setPrompt("");
+            if(dispatch===navigationSerial.current&&viewScope.current.page==="Chat"&&source===viewScope.current.conversation){
+              choose(e.data.conversation);
+              if(draft===draftSerial.current)setPrompt(current=>current===submitted?"":current);
+            }
           }
         },
         controller.signal,
@@ -344,6 +303,20 @@ function App() {
     }
   }
   const linkedMessages=new Set<string>();
+  function newDraft(kind:"ask"|"task",example?:string){
+    choose("");chooseIntent(kind);
+    if(example&&!prompt.trim()){setPrompt(example);draftSerial.current++;}
+    requestAnimationFrame(()=>inputRef.current?.focus());
+  }
+  async function loadMoreTasks(){
+    if(windowOffset==null||historyBusy)return;
+    const serial=++historySerial.current;setHistoryBusy(true);setError("");
+    try{const page=await api<Snapshot>(token,"/api/state?offset="+windowOffset);
+      if(serial!==historySerial.current)return;
+      setHistory(old=>[...new Map([...old,...page.tasks].map(t=>[t.id,t])).values()]);
+      setNextOffset(page.task_next_offset===undefined?(windowOffset+100<page.task_total?windowOffset+100:null):page.task_next_offset);
+    }catch(e){if(serial===historySerial.current)setError(String(e));}finally{if(serial===historySerial.current)setHistoryBusy(false);}
+  }
   const relatedTasks = task ? tasks.filter((t) =>
     t.parent_id === task.id || task.dependencies.includes(t.id) || task.route.upstream_task === t.id,
   ) : [];
@@ -407,122 +380,18 @@ function App() {
   return (
     <>
       <div className={drawer ? "shell sidebar-open" : "shell"}>
-        <aside id="workspace-sidebar" aria-label="Workspace sidebar">
-          {drawer && <Button ref={drawerClose} className="close-sidebar" onClick={() => setDrawer(false)}>Close menu</Button>}
-          <div className="brand">
-            ✳ <strong>Syntropic</strong>
-            <small>Personal AI Work</small>
-          </div>
-          <Button className="new-chat" onClick={() => choose("")}>
-            ＋ New chat
-          </Button>
-          <nav aria-label="Workspace">
-            {pages.map((p) => (
-              <Button
-                key={p}
-                aria-current={page === p ? "page" : undefined}
-                className={page === p ? "selected" : ""}
-                onClick={() => {
-                  if (drawer) focusMainAfterMenu.current = true;
-                  setPage(p);
-                  setDrawer(false);
-                }}
-              >
-                {p}
-              </Button>
-            ))}
-          </nav>
-          {attention.length > 0 && (
-            <section className="sidebar-attention" aria-label="Needs attention">
-              <h2>Needs attention <Badge tone="attention">{attention.length}</Badge></h2>
-              {attention.slice(0, 5).map((t) => (
-                <Button key={t.id} className="sidebar-item" onClick={() => {
-                  setError(""); setSelected(t.id); setDrawer(false);
-                }}>
-                  {t.title}
-                  <small>{t.route.multi_project && t.repo ? t.repo + " · " : ""}{t.status === "review" ? "Ready for review" : t.status.replaceAll("_", " ")}</small>
-                </Button>
-              ))}
-            </section>
-          )}
-          <h2>Recent conversations</h2>
-          {[
-            ...(s?.conversations || []),
-            ...olderConversations.filter(
-              (c) => !s?.conversations.some((x) => x.id === c.id),
-            ),
-          ].filter((c) => !attentionConversations.has(c.id)).map((c) => (
-            <Button
-              className="sidebar-item"
-              key={c.id}
-              onClick={() => choose(c.id)}
-            >
-              {c.title}
-            </Button>
-          ))}
-          {s &&
-            s.conversation_total >
-              s.conversations.length + olderConversations.length && (
-              <Button
-                onClick={async () => {
-                  try {
-                    setOlderConversations([
-                      ...olderConversations,
-                      ...(await api<Snapshot["conversations"]>(
-                        token,
-                        "/api/conversations?offset=" +
-                          (s.conversations.length + olderConversations.length),
-                      )),
-                    ]);
-                  } catch (e) {
-                    setError(String(e));
-                  }
-                }}
-              >
-                Older conversations
-              </Button>
-            )}
-        </aside>
+        <Sidebar drawer={drawer} closeRef={drawerClose} onClose={()=>setDrawer(false)} page={page} navigate={navigate}
+          onNew={()=>newDraft("ask")} attention={attention} openTask={openTask} conversations={conversations} choose={choose}
+          active={conversation} loading={!s} more={s&&s.conversation_total>conversations.length?<Button onClick={async()=>{
+            try{const older=await api<Snapshot["conversations"]>(token,"/api/conversations?offset="+conversations.length);
+              setOlderConversations(old=>[...new Map([...old,...older].map(c=>[c.id,c])).values()]);
+            }catch(e){setError(String(e));}
+          }}>Older conversations</Button>:null}/>
         <div className={["workspace", activityOpen && "activity-open", chatStart && "chat-start"].filter(Boolean).join(" ")} ref={workspaceRef}>
-          <header>
-            <Button
-              ref={drawerToggle}
-              aria-label="Toggle sidebar"
-              aria-controls="workspace-sidebar"
-              aria-expanded={drawer}
-              onClick={() => setDrawer(!drawer)}
-            >
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <path d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </Button>
-            <strong>{page}</strong>
-            <span className="health" data-online={s?.worker.online === true}
-              title={!s ? "Checking worker" : s.worker.online ? "Home worker online" : "Worker offline"}>
-              <span className="health-label">{!s ? "Checking worker…" : s.worker.online ? "Home worker online" : "Worker offline"}</span>
-              <span className="health-short" aria-hidden="true">{!s ? "Checking" : s.worker.online ? "Online" : "Offline"}</span>
-            </span>
-            {page === "Chat" && (
-              <Button
-                className="agent-activity-toggle"
-                aria-expanded={showActivity}
-                aria-controls="agent-activity"
-                onClick={() => setShowActivity(!showActivity)}
-              >
-                Agents
-              </Button>
-            )}
-            <Button
-              className="notifications-button"
-              onClick={() => setNotifications(true)}
-              aria-label="Notifications"
-            >
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9M10 21h4" />
-              </svg>
-              {s?.notifications.length || 0}
-            </Button>
-          </header>
+          <Topbar toggleRef={drawerToggle} drawer={drawer} toggle={()=>setDrawer(!drawer)} page={page}
+            conversationTitle={conversation?conversations.find(c=>c.id===conversation)?.title||"Conversation":"New conversation"} worker={connectionError?undefined:s?.worker.online}
+            showActivity={showActivity} onActivity={()=>setShowActivity(!showActivity)} onSearch={()=>setSearchOpen(true)}
+            unread={unread} onInbox={()=>setNotifications(true)}/>
           {notice && token && !task && !notifications && (
             <p role="alert" className="notice">
               {notice}
@@ -541,11 +410,7 @@ function App() {
             {page === "Chat" && (
               <div className="chat-stream">
                 {!conversation && !busy && (
-                  <div className="empty">
-                    <span>✳</span>
-                    <h1>What’s on your mind?</h1>
-                    <p>{intent === "ask" ? "Ask a question and get an answer in this chat." : "Choose a project and describe the work to run."}</p>
-                  </div>
+                  <ChatWelcome intent={intent} start={newDraft}/>
                 )}
                 {chatMessages.map((m) => {
                   let meta: Record<string, unknown> = {};
@@ -607,119 +472,11 @@ function App() {
                 )}
               </div>
             )}
-            {page === "Tasks" && (
-              <>
-                <h1>Tasks</h1>
-                <p className="subtle">
-                  Track work started from Chat.
-                </p>
-                <div className="toolbar">
-                  <input
-                    aria-label="Search tasks"
-                    placeholder="Search tasks…"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  <select
-                    aria-label="Filter status"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  >
-                    {Object.entries(taskFilters).map(([id, label]) => (
-                      <option key={id} value={id}>{label}</option>
-                    ))}
-                  </select>
-                </div>
-                {filteredTasks.length ? (
-                  <div className="kanban">
-                    {columns.map((column) => {
-                      const laneTasks = filteredTasks.filter((t) => t.column === column);
-                      if (!laneTasks.length) return null;
-                      return (
-                        <section className="lane" key={column}>
-                          <h2>{column} <Badge>{laneTasks.length}</Badge></h2>
-                          {laneTasks.map(card)}
-                        </section>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="task-empty">
-                    <p role="status">{!s ? "Loading tasks…" : tasks.length ? "No tasks match these filters." : "No tasks yet. Start one from Chat."}</p>
-                    {tasks.length > 0 && <Button onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</Button>}
-                  </div>
-                )}
-                {s && tasks.length < s.task_total && (
-                  <Button
-                    onClick={async () => {
-                      try {
-                        const old = await api<Snapshot>(
-                          token,
-                          "/api/state?offset=" + tasks.length,
-                        );
-                        setHistory([...history, ...old.tasks]);
-                      } catch (e) {
-                        setError(String(e));
-                      }
-                    }}
-                  >
-                    Load older tasks
-                  </Button>
-                )}
-              </>
-            )}
-            {page === "Models / Harnesses" && (
-              <>
-                <h1>Models & Harnesses</h1>
-                <div className="toolbar">
-                <Button variant="outline"
-                  onClick={async () => {
-                    try {
-                      setError("");
-                      await api(token, "/api/models?refresh=1");
-                      await refresh();
-                    } catch (e) {
-                      setError(String(e));
-                    }
-                  }}
-                >
-                  Refresh inventory
-                </Button>
-                <Button onClick={() => setPage("Settings")}>Provider settings</Button>
-                </div>
-                {s?.registry.runtimes.slice().sort((a, b) => Number(b.available) - Number(a.available)).map((r) => (
-                  <article className="card model-inventory-row" key={r.id}>
-                    <div className="inventory-heading">
-                      <h2>{r.name}</h2>
-                      <Badge tone={r.available ? "ready" : "attention"}>
-                        {r.available ? "Ready" : "Setup needed"}
-                      </Badge>
-                    </div>
-                    <p>{r.available ? r.models?.join(", ") || r.model || r.authentication : r.authentication}</p>
-                    <Json value={r} label="Runtime details" />
-                  </article>
-                ))}
-                <h2>Configured provider adapters</h2>
-                <p className="subtle">Availability stays unknown until a configured endpoint is discovered. Quota is never guessed.</p>
-                {s?.registry.providers?.map((p) => (
-                  <article className="card" key={p.id}>
-                    <h2>{p.name} <Badge tone={p.availability === "observed" ? "ready" : "neutral"}>{p.availability === "observed" ? "Connection verified" : p.availability === "unknown" ? "Connection unverified" : "Unavailable"}</Badge></h2>
-                    <p>{p.models.map((m) => m.id).join(", ") || "No models discovered or configured."}</p>
-                    <details>
-                      <summary>Connection and limits</summary>
-                      <p>{p.provider_type} · {p.base_url}</p>
-                      <p>{p.discovery} · {p.authentication} · {p.billing} · quota {p.quota}</p>
-                      <p>Requests per task: {p.task_call_limit}{p.budget_calls ? ` · total provider cap: ${p.budget_calls}` : ""}</p>
-                      <Json value={p.models} label="Model sources" />
-                    </details>
-                  </article>
-                ))}
-                <Json value={s?.routing_history} label="Routing decisions" />
-              </>
-            )}
+            {page==="Tasks"&&<TasksView all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
+            {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={async()=>{await api(token,"/api/models?refresh=1");await refresh();}} settings={()=>navigate("Settings")}/>}
             {page === "Knowledge" && (
               <>
-                <h1>Knowledge</h1>
+                <PageHeading label="Workspace library" title="Knowledge" description="Find indexed sources, verified fixes, and the notes your agents can use."/>
                 <div className="section-switch" role="group" aria-label="Knowledge sections">
                   <Button aria-pressed={knowledgeSection === "files"} onClick={() => setKnowledgeSection("files")}>Indexed files</Button>
                   <Button aria-pressed={knowledgeSection === "fixes"} onClick={() => setKnowledgeSection("fixes")}>Saved fixes</Button>
@@ -730,27 +487,29 @@ function App() {
                   className="toolbar"
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    const serial=++knowledgeSerial.current;
                     try {
-                      setError("");
+                      setError("");setKnowledgeBusy(true);
                       setKnowledgeMatches(null);
                       const response = await api<{ results: KnowledgeMatch[] }>(
                         token,
                         "/api/knowledge?q=" + encodeURIComponent(knowledgeQuery.trim()),
                       );
-                      setKnowledgeMatches(response.results);
+                      if(serial===knowledgeSerial.current)setKnowledgeMatches(response.results);
                     } catch (e) {
-                      setError(String(e));
-                    }
+                      if(serial===knowledgeSerial.current)setError(String(e));
+                    }finally{if(serial===knowledgeSerial.current)setKnowledgeBusy(false);}
                   }}
                 >
                   <input
                     aria-label="Search knowledge"
                     placeholder="Search indexed files…"
                     value={knowledgeQuery}
-                    onChange={(e) => setKnowledgeQuery(e.target.value)}
+                    onChange={(e)=>{knowledgeSerial.current++;setKnowledgeBusy(false);setKnowledgeMatches(null);setKnowledgeQuery(e.target.value);}}
                   />
                   <Button type="submit" disabled={!knowledgeQuery.trim()}>Search</Button>
                 </form>
+                {knowledgeBusy&&<p role="status">Searching indexed files…</p>}
                 {knowledgeMatches && (
                   <section aria-labelledby="knowledge-results">
                     <h2 id="knowledge-results">Search results</h2>
@@ -768,10 +527,12 @@ function App() {
                     ))}
                   </section>
                 )}
+                <Panel icon="repo" title="Source collections" description="Sync an allowlisted folder to make it searchable.">
+                {!s?<p role="status">Loading sources…</p>:!s.knowledge.roots.length?<EmptyState icon="file" title="No source folders configured."/>:null}
                 {s?.knowledge.roots.map((r) => (
                   <article className="card" key={r.id}>
-                    <h2>{r.id}</h2>
-                    <p>{r.path}</p>
+                    <h3>{r.id}</h3>
+                    <p className="path-label">{r.path}</p>
                     <Badge>
                       {r.share_frontier ? "Remote model sharing allowed" : "Local only"}
                     </Badge>
@@ -784,33 +545,11 @@ function App() {
                     </Button>
                   </article>
                 ))}
-                <h2>Connected tools</h2>
-                {!s?.tools.length && (
-                  <p>
-                    No servers configured. Account access is not inherited from
-                    this chat.
-                  </p>
-                )}
-                {s?.tools.map((t) => (
-                  <article className="card" key={t.name}>
-                    <h3>{t.name}</h3>
-                    <Badge>
-                      {t.enabled
-                        ? "Configured, connection unverified"
-                        : "Disabled"}
-                    </Badge>
-                    <Json value={t} />
-                    <Button
-                      onClick={async () => {
-                        const result = await action("/api/tools/discover", { server: t.name });
-                        if (result) setToolDiscovery({ server: t.name, result });
-                      }}
-                    >
-                      Discover tools
-                    </Button>
-                    {toolDiscovery?.server === t.name && <Json value={toolDiscovery.result} label="Discovered tools" />}
-                  </article>
-                ))}
+                </Panel>
+                <Panel icon="plug" title="Connected tools" description="Discover and run only tools your workspace permits to read.">
+                  {!s?<p role="status">Loading connections…</p>:!s.tools.length?<EmptyState icon="plug" title="No tools connected." description="Add an allowed server in the local configuration to make it available here."/>:null}
+                  {s?.tools.map(t=><ToolConnection key={JSON.stringify([t.name,t.enabled,t.allowed_tools])} server={t} token={token}/>)}
+                </Panel>
                 </>}
                 {knowledgeSection === "fixes" && (
                   <section aria-label="Saved fixes">
@@ -843,7 +582,8 @@ function App() {
             )}
             {page === "Settings" && (
               <>
-                <h1>Settings</h1>
+                <PageHeading label="Preferences" title="Settings" description="Make this workspace yours. Provider access and delivery permissions stay explicit."/>
+                <Panel icon="sun" title="Display" description="Choose how Syntropic looks on this device."><AppearanceControl mode={theme.mode} change={theme.change}/></Panel>
                 <section className="card preference-panel" aria-labelledby="workspace-preferences">
                 <h2 id="workspace-preferences">Workspace preferences</h2>
                 <p className="subtle">Changes here save immediately.</p>
@@ -906,9 +646,7 @@ function App() {
                 </details>
                 <Button
                   onClick={() => {
-                    sessionStorage.removeItem("pawToken");
-                    setToken("");
-                    setS(null);
+                    disconnect();
                   }}
                 >
                   Sign out
@@ -929,11 +667,11 @@ function App() {
                   Message
                 </label>
                 <textarea
-                  id="prompt"
+                  id="prompt" ref={inputRef}
                   placeholder={intent === "ask" ? "Ask Syntropic…" : "Describe a task for the worker…"}
                   value={prompt}
                   maxLength={12000}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={(e)=>{draftSerial.current++;setPrompt(e.target.value);}}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -949,7 +687,7 @@ function App() {
                   </div>
                   {intent === "task" && <div className="task-choices">
                   <label className="composer-choice">
-                    <span className="sr-only">Workflow</span>
+                    <span className="choice-label">Workflow</span>
                     <select aria-label="Execution mode" value={workflow} onChange={(e) => {
                       const mode = e.target.value as keyof typeof workflowLabels;
                       setWorkflow(mode);
@@ -960,7 +698,7 @@ function App() {
                     </select>
                   </label>
                   <label className="composer-choice">
-                    <span className="sr-only">Repository</span>
+                    <span className="choice-label">Project</span>
                     <select aria-label="Repository" value={repo} onChange={(e) => {
                       const next = e.target.value;
                       setRepo(next);
@@ -1118,6 +856,7 @@ function App() {
           )}
         </div>
       </div>
+      {searchOpen&&token&&<CommandMenu conversations={conversations} tasks={tasks} onPage={navigate} onChat={choose} onTask={openTask} close={()=>setSearchOpen(false)}/>}
       {!token && (
         <Modal title="Connect to Syntropic" error={notice}>
           <form className="connect-form"
@@ -1177,7 +916,7 @@ function App() {
           {task.route.upstream_repo && <p>Upstream repository · {task.route.upstream_repo}</p>}
           {task.delivery?.revision === task.revision && (
             <PatchReview
-              key={task.id + ":" + task.revision + ":" + task.delivery.patch_sha256}
+              key={[task.id,task.revision,task.delivery.patch_sha256,task.delivery.patch_path,task.delivery.patch_available,task.artifacts.find(p=>p.endsWith("/receipt-"+task.revision+".json"))].join(":")}
               task={task}
               delivery={task.delivery}
               token={token}
@@ -1200,12 +939,12 @@ function App() {
                 setSelected(null);
               }}
             >
-              Open conversation
+              {task.status==="triage"?"Revise in conversation":"Open conversation"}
             </Button>
             {[
               ...(task.approval === "pending" ? ["approve"] : []),
               ...(task.status === "review" && task.route.task_kind !== "pr-review" && task.delivery?.revision !== task.revision ? ["accept_review"] : []),
-              ...(["blocked", "failed", "cancelled", "triage"].includes(
+              ...(["blocked", "failed", "cancelled"].includes(
                 task.status,
               )
                 ? ["retry"]
@@ -1287,6 +1026,7 @@ function App() {
       )}
       {notifications && (
         <Modal title="Notifications" error={notice} close={() => { setError(""); setNotifications(false); }}>
+          {!s?<p role="status">Loading notifications…</p>:s.notifications.length===0?<EmptyState icon="inbox" title="All caught up." description="New reviews, approvals, and task updates will appear here."/>:null}
           {s?.notifications.map((n) => (
             <article className="card" key={n.id}>
               <Badge>{n.kind}</Badge>
@@ -1303,9 +1043,7 @@ function App() {
               )}
             </article>
           ))}
-          <Button onClick={() => action("/api/notifications/seen", {})}>
-            Mark as read
-          </Button>
+          <Button variant="outline" disabled={!unread||unreadPending} onClick={async()=>{setUnreadPending(true);try{await action("/api/notifications/seen",{});}finally{setUnreadPending(false);}}}>{unreadPending?"Saving…":"Mark as read"}</Button>
         </Modal>
       )}
     </>
@@ -1340,7 +1078,7 @@ function PatchReview({ task, delivery, token, openArtifact, act }: {
   }, [token, delivery.patch_path, delivery.patch_available, receiptPath, task.revision, attempt]);
 
   const awaitingReview = task.status === "review" && task.route.task_kind !== "pr-review";
-  const ready = Boolean(evidence?.exitCode === 0);
+  const ready = Boolean(delivery.patch_available && receiptPath && evidence?.exitCode === 0);
   const deliver = delivery.commit_sha
     ? (delivery.pushed_at ? { action: "create_pr", label: "Approve PR creation" } : { action: "push_prepared", label: "Approve push" })
     : { action: "commit_prepared", label: "Approve local commit" };
@@ -1473,4 +1211,10 @@ function Memory({ save }: { save: (data: unknown) => Promise<unknown> }) {
     </form>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+function WorkspaceRoot(){
+  const [session,setSession]=useState({version:0,reason:""});
+  return <App key={session.version} authNotice={session.reason} disconnect={(reason="")=>{
+    sessionStorage.removeItem("pawToken");localStorage.removeItem("pawConversation");setSession(old=>({version:old.version+1,reason}));
+  }}/>;
+}
+createRoot(document.getElementById("root")!).render(<WorkspaceRoot />);

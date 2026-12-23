@@ -137,6 +137,8 @@ export interface ProviderModel {
 export interface Snapshot {
   tasks: Task[];
   task_total: number;
+  task_next_offset?: number|null;
+  notification_unread_total?:number;
   conversation_total: number;
   conversations: { id: string; title: string }[];
   conversation?: string;
@@ -152,7 +154,7 @@ export interface Snapshot {
     notifications: boolean;
     orchestration?: OrchestrationSettings;
   };
-  notifications: { id: number; kind: string; text: string; task_id?: string }[];
+  notifications: { id: number; kind: string; text: string; task_id?: string; seen?:number|boolean }[];
   knowledge: {
     roots: { id: string; path: string; share_frontier: boolean }[];
     sources: unknown[];
@@ -163,9 +165,11 @@ export interface Snapshot {
     enabled: boolean;
     transport: string;
     allowed_tools: string[];
+    finance?: boolean;
   }[];
   routing_history: unknown[];
 }
+export class ApiError extends Error {constructor(public status:number,message:string){super(message);this.name='Error';}}
 export async function api<T>(
   token: string,
   path: string,
@@ -183,7 +187,7 @@ export async function api<T>(
     ? await r.json()
     : await r.text();
   if (!r.ok)
-    throw Error(typeof value === "object" ? value.error : "Request failed");
+    throw new ApiError(r.status, typeof value?.error === "string" ? value.error : "Request failed");
   return value as T;
 }
 export type StreamEvent =

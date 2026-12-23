@@ -90,8 +90,8 @@ def main():
                 workflow="single", override="codex-chatgpt|fixture-native-model")
             app.worker(once=True)
             row = next(t for t in app.snapshot()["tasks"] if t["id"] == failed["task_id"])
-            receipt = fixture.state / "artifacts" / row["id"] / f"receipt-{row['revision']}.json"
-            assert row["status"] == "failed" and json.loads(receipt.read_text())["exit_code"] != 0
+            failure_receipt = fixture.state / "artifacts" / row["id"] / f"receipt-{row['revision']}.json"
+            assert row["status"] == "failed" and json.loads(failure_receipt.read_text())["exit_code"] != 0
             mode.write_text("fail")
             stopped = app.submit("Implement a greeting in an interrupted local worker", repo="studio",
                 workflow="single", override="codex-chatgpt|fixture-native-model")

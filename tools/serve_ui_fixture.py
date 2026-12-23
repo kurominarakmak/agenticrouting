@@ -28,6 +28,14 @@ def main():
         companion = fixture.root / "companion"
         shutil.copytree(fixture.repo, companion)
         repos["canvas"] = repos["studio"] | {"path": str(companion)}
+        # Independent working trees, never aliases or paths from an operator's configuration.
+        # Preserve the original two fixture names/order used by the two-project worker tests.
+        for slug in ("zeta-research-ingestion-pipeline", "zeta-customer-mobile-workspace",
+                     "zeta-data-contract-registry", "zeta-quality-evidence-archive",
+                     "zeta-public-documentation", "zeta-repository-verification"):
+            extra = fixture.root / slug
+            shutil.copytree(fixture.repo, extra)
+            repos[slug] = repos["studio"] | {"path": str(extra)}
         notes = fixture.root / "notes"
         notes.mkdir()
         (notes / "routing.txt").write_text("Orbit projects use a local router with offline review.")

@@ -1872,3 +1872,21 @@ dialog {
 .delivery-policy-note {
   line-height: 1.45;
 }
+
+/* Keep stale execution scope visible before a send, including long repository IDs. */
+.scope-warning {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-edge);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 5px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.scope-warning p {
+  margin: 0;
+}
+.scope-warning button {
+  margin-top: 6px;
+}

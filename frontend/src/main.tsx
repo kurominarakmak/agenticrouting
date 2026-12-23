@@ -11,6 +11,7 @@ import {
 } from "./features/SettingsView";
 import { QuickNav } from "./components/QuickNav";
 import { RequestContext } from "./components/RequestContext";
+import { useConversationDrafts } from "./composerDrafts";
 import { observeInbox } from "./notifications";
 import { useBrowserNotifications } from "./browserNotifications";
 import { ComposerPicker } from "./components/ComposerPicker";
@@ -57,18 +58,8 @@ function App({
       undefined,
     );
   const navigationSerial = useRef(0),
-    draftSerial = useRef(0),
     historySerial = useRef(0);
-  const inputRef = useRef<HTMLTextAreaElement>(null),
-    draftByThread = useRef(new Map<string, string>());
-  const [revision, setRevision] = useState<{
-    id: string;
-    conversation: string;
-    repo: string;
-    title: string;
-    revision: number;
-    workflow: string;
-  } | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [submission, setSubmission] = useState<{
     owner: string;
     text: string;
@@ -85,22 +76,6 @@ function App({
     [connectionError, setConnectionError] = useState(""),
     [busy, setBusy] = useState(false),
     [live, setLive] = useState(""),
-    [prompt, setPrompt] = useState(""),
-    [route, setRoute] = useState("auto"),
-    [intent, setIntent] = useState<"ask" | "task">("ask"),
-    [workflow, setWorkflow] = useState<keyof typeof workflowLabels>("single"),
-    [model, setModel] = useState(""),
-    [customModel, setCustomModel] = useState(false),
-    [effort, setEffort] = useState(""),
-    [fast, setFast] = useState(false),
-    [repo, setRepo] = useState("demo"),
-    [additionalRepos, setAdditionalRepos] = useState<string[]>([]),
-    [projectDependencies, setProjectDependencies] = useState<
-      Record<string, string>
-    >({}),
-    [projectInstructions, setProjectInstructions] = useState<
-      Record<string, string>
-    >({}),
     [drawer, setDrawer] = useState(false),
     [notifications, setNotifications] = useState(false),
     [activityPreference, setShowActivity] = useState<boolean | null>(null),
@@ -108,6 +83,35 @@ function App({
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
     >([]);
+  const drafts = useConversationDrafts(conversation);
+  const {
+    prompt,
+    route,
+    intent,
+    workflow,
+    model,
+    customModel,
+    effort,
+    fast,
+    repo,
+    additionalRepos,
+    projectDependencies,
+    projectInstructions,
+    revision,
+  } = drafts.active();
+  const setPrompt = drafts.field("prompt"),
+    setRoute = drafts.field("route"),
+    setIntent = drafts.field("intent"),
+    setWorkflow = drafts.field("workflow"),
+    setModel = drafts.field("model"),
+    setCustomModel = drafts.field("customModel"),
+    setEffort = drafts.field("effort"),
+    setFast = drafts.field("fast"),
+    setRepo = drafts.field("repo"),
+    setAdditionalRepos = drafts.field("additionalRepos"),
+    setProjectDependencies = drafts.field("projectDependencies"),
+    setProjectInstructions = drafts.field("projectInstructions"),
+    setRevision = drafts.field("revision");
   const browserAlerts = useBrowserNotifications(!!token);
   const viewScope = useRef({ token, conversation, selected, page });
   viewScope.current = { token, conversation, selected, page };
@@ -229,12 +233,15 @@ function App({
             ? { ...data, registry: previous.registry }
             : data,
         );
-        setRepo((current) =>
-          current === "__project_alias__" ||
-          data.resources.repositories.includes(current)
-            ? current
-            : data.resources.repositories[0] || "",
-        );
+        // Fill only a previously unselected draft. Never silently replace an explicit
+        // destination when a repository is removed from the service inventory.
+        if (
+          !drafts.book.read(owner.conversation).repo &&
+          data.resources.repositories.length
+        )
+          drafts.book.update(owner.conversation, {
+            repo: data.resources.repositories[0],
+          });
         setConnectionError("");
         return true;
       }
@@ -289,16 +296,12 @@ function App({
     navigate("Settings");
     setSettingsEntry(section);
   }
-  function choose(id: string, restoredDraft?: string) {
-    if (id !== viewScope.current.conversation) setRevision(null);
-    if (id !== viewScope.current.conversation || restoredDraft !== undefined) {
-      draftSerial.current++;
-      setPrompt(restoredDraft ?? draftByThread.current.get(id) ?? "");
-    }
+  function choose(id: string) {
     navigationSerial.current++;
-    if (!id) {
-      chooseIntent("ask");
-    }
+    drafts.choose(id);
+    const primary = s?.resources.repositories[0];
+    if (!drafts.book.read(id).repo && primary)
+      drafts.book.update(id, { repo: primary });
     setConversation(id);
     if (drawer) focusMainAfterMenu.current = true;
     localStorage.setItem("pawConversation", id);
@@ -407,13 +410,12 @@ function App({
   async function send() {
     if (!canSend || pendingReply.current) return;
     const controller = new AbortController(),
-      dispatch = navigationSerial.current,
-      draft = draftSerial.current;
-    const submitted = prompt,
+      dispatch = navigationSerial.current;
+    const submitted = drafts.active(),
       source = conversation;
     pendingReply.current = controller;
     setBusy(true);
-    setSubmission({ owner: source, text: submitted });
+    setSubmission({ owner: source, text: submitted.prompt });
     setLive(
       multiProjectRepos.length
         ? "Creating repository tasks…"
@@ -475,29 +477,12 @@ function App({
           if (e.type === "error") throw Error(e.error);
           if (e.type === "result") {
             received = true;
-            if (revisionTarget)
-              setRevision((current) =>
-                current?.id === revisionTarget.id &&
-                current.revision === revisionTarget.revision
-                  ? null
-                  : current,
-              );
-            if (
+            const stillHere =
               dispatch === navigationSerial.current &&
               viewScope.current.page === "Chat" &&
-              source === viewScope.current.conversation
-            ) {
-              const latestDraft = draftByThread.current.get(source) || "";
-              const keep =
-                draft === draftSerial.current && latestDraft === submitted
-                  ? ""
-                  : latestDraft;
-              if (source !== e.data.conversation)
-                draftByThread.current.delete(source);
-              draftByThread.current.set(e.data.conversation, keep);
-              // A stream result is navigation only while its originating context still owns it.
-              choose(e.data.conversation, keep);
-            }
+              source === viewScope.current.conversation;
+            drafts.settle(source, e.data.conversation, submitted, stillHere);
+            if (stillHere) choose(e.data.conversation);
           }
         },
         controller.signal,
@@ -525,13 +510,10 @@ function App({
   const linkedMessages = new Set<string>();
   function newDraft(kind: "ask" | "task", example?: string) {
     choose("");
-    setRevision(null);
-    chooseIntent(kind);
-    if (example && !(draftByThread.current.get("") || "").trim()) {
-      draftByThread.current.set("", example);
-      setPrompt(example);
-      draftSerial.current++;
-    }
+    const blank = drafts.active();
+    // Revisit this anonymous composer's own draft, never a named chat's scope.
+    if (example || !blank.prompt.trim()) chooseIntent(kind);
+    if (example && !blank.prompt.trim()) setPrompt(example);
     requestAnimationFrame(() => inputRef.current?.focus());
   }
   async function loadMoreTasks() {
@@ -670,7 +652,7 @@ function App({
     changeRuntime(
       next === "ask"
         ? "auto"
-        : workflow === "local"
+        : drafts.active().workflow === "local"
           ? "dsh-local"
           : "codex-chatgpt",
     );
@@ -697,8 +679,47 @@ function App({
         (name) => name !== repo && additionalRepos.includes(name),
       )
     : [];
+  const absentPrimary =
+    intent === "task" &&
+    !!repo &&
+    repo !== "__project_alias__" &&
+    !repositories.includes(repo);
+  const absentExtras =
+    intent === "task"
+      ? additionalRepos.filter((name) => !repositories.includes(name))
+      : [];
+  const badRoute =
+    !routes.includes(route) ||
+    (route.startsWith("provider:") &&
+      (!provider?.enabled || provider.available === false)) ||
+    (!!runtime && runtime.available === false);
+  const badModel =
+    !!model &&
+    !customModel &&
+    ((supportsModelOverride &&
+      !!runtime &&
+      ![configuredModel, ...(runtime.models || [])].includes(model)) ||
+      (!!provider && !provider.models.some((item) => item.id === model)));
+  const badEffort = !!effort && !availableEfforts.includes(effort),
+    badFast = fast && !canFast;
+  const scopeIssue =
+    !s || revisionTarget
+      ? ""
+      : absentPrimary
+        ? `Repository ${repo} is no longer available. Choose a current repository before queuing.`
+        : absentExtras.length
+          ? `Selected repositories are no longer available: ${absentExtras.join(", ")}. Review the remaining scope before queuing.`
+          : badRoute
+            ? `Runtime ${runtimeName(route)} is no longer available. Choose a current runtime in Model options.`
+            : badModel
+              ? `Model ${model} is no longer available. Choose a current model in Model options.`
+              : badEffort || badFast
+                ? "The selected reasoning or speed option is no longer supported. Review your model options before sending."
+                : "";
   const canSend = Boolean(
     s &&
+    s.conversation === conversation &&
+    !scopeIssue &&
     !busy &&
     prompt.trim() &&
     (revisionTarget
@@ -968,8 +989,6 @@ function App({
                   value={prompt}
                   maxLength={12000}
                   onChange={(e) => {
-                    draftSerial.current++;
-                    draftByThread.current.set(conversation, e.target.value);
                     setPrompt(e.target.value);
                   }}
                   onKeyDown={(e) => {
@@ -1027,6 +1046,36 @@ function App({
                     effort={effortLabel ? effortName(effortLabel) : undefined}
                     fast={fast && canFast}
                   />
+                )}
+                {scopeIssue && (
+                  <section role="status" className="scope-warning">
+                    <p>{scopeIssue}</p>
+                    {absentExtras.length > 0 && (
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          setAdditionalRepos((current) =>
+                            current.filter(
+                              (name) => !absentExtras.includes(name),
+                            ),
+                          )
+                        }
+                      >
+                        Remove unavailable repositories
+                      </Button>
+                    )}
+                    {(badEffort || badFast) && (
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          if (badEffort) setEffort("");
+                          if (badFast) setFast(false);
+                        }}
+                      >
+                        Clear unavailable options
+                      </Button>
+                    )}
+                  </section>
                 )}
                 <div className="composer-footer">
                   {!revisionTarget && (
@@ -1095,6 +1144,11 @@ function App({
                                 );
                               }}
                             >
+                              {absentPrimary && (
+                                <option disabled value={repo}>
+                                  {repo} (unavailable)
+                                </option>
+                              )}
                               <option value="__project_alias__">
                                 Match project
                               </option>
@@ -1247,6 +1301,11 @@ function App({
                               value={route}
                               onChange={(e) => changeRuntime(e.target.value)}
                             >
+                              {!routes.includes(route) && (
+                                <option disabled value={route}>
+                                  {runtimeName(route)} (unavailable)
+                                </option>
+                              )}
                               {routes.map((id) => (
                                 <option key={id} value={id}>
                                   {runtimeName(id)}

@@ -1964,3 +1964,29 @@ dialog {
   outline-offset: 3px;
   border-radius: 5px;
 }
+
+.provider-editor .setting-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.provider-editor .setting-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+}
+.model-efforts-editor,
+.model-efforts-editor label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.model-efforts-editor {
+  gap: 10px;
+}
+.model-efforts-editor small {
+  line-height: 1.4;
+}

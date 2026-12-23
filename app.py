@@ -13,6 +13,7 @@ import supervisor
 import providers
 import output_safety
 import fix_memory
+import review_intent
 from engineering_policy import PONYTAIL_POLICY, pstack_guidance, pstack_skill
 import dataclasses
 import fcntl
@@ -1498,10 +1499,29 @@ class Handler(BaseHTTPRequestHandler):
         if url.path=='/api/tools':return self.send(200,services.mcp_registry())
         if url.path=='/api/memory/verified-fix':return self.send(200,fix_memory.list_saved())
         if url.path == '/api/artifact':
-            path = (STATE / parse_qs(url.query).get('path', [''])[0]).resolve()
+            query = parse_qs(url.query, keep_blank_values=True)
+            path = (STATE / query.get('path', [''])[0]).resolve()
             allowed = (STATE / 'artifacts').resolve()
             if not path.is_relative_to(allowed) or not path.is_file() or path.stat().st_size > 2_000_000:
                 return self.send(404, {'error': 'Artifact unavailable'})
+            # Optional content precondition binds a review read to its selected prepared patch.
+            if 'expected_sha256' in query:
+                try:
+                    if path.suffix != '.patch' or len(query['expected_sha256']) != 1:
+                        raise ValueError('A single patch identity is required for a prepared patch.')
+                    expected = review_intent.patch_identity(query['expected_sha256'][0])
+                    with path.open('rb') as source:
+                        content = source.read(review_intent.MAX_ARTIFACT_BYTES + 1)
+                    if len(content) > review_intent.MAX_ARTIFACT_BYTES:
+                        raise review_intent.ReviewChanged()
+                    review_intent.check_bytes(content, expected)
+                except review_intent.ReviewChanged as exc:
+                    return self.send(409, {'error': str(exc)})
+                except ValueError as exc:
+                    return self.send(400, {'error': str(exc)})
+                except OSError:
+                    return self.send(404, {'error': 'Artifact unavailable'})
+                return self.send(200, content, 'text/plain; charset=utf-8')
             return self.send(200, control.public_log(path) if path.suffix=='.jsonl' else path.read_bytes(), 'text/plain; charset=utf-8')
         return self.send(404, {'error': 'Not found'})
 
@@ -1535,12 +1555,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ['/api/tools/discover','/api/tools/call']:
                 return self.send(200,services.mcp_request(data.get('server'),'call' if self.path.endswith('call') else 'list',data.get('tool'),data.get('arguments')))
             if self.path in ['/api/cancel','/api/task/action']:
-                result=workflows.action(data.get('task_id'),data.get('conversation'),'cancel' if self.path=='/api/cancel' else data.get('action'),actor='authenticated-owner')
+                fields = {key: data[key] for key in ('expected_revision', 'expected_patch_sha256') if key in data}
+                if any(value is None for value in fields.values()):
+                    raise ValueError("Review preconditions may not be null.")
+                result = workflows.action(data.get('task_id'), data.get('conversation'),
+                    'cancel' if self.path=='/api/cancel' else data.get('action'), actor='authenticated-owner', **fields)
                 return self.send(200,result|{'cancel_requested':self.path=='/api/cancel'})
             if self.path=='/api/notifications/seen':
                 with db() as c:c.execute('UPDATE paw_notifications SET seen=1')
                 return self.send(200,{'seen':True})
             return self.send(404, {'error': 'Not found'})
+        except review_intent.ReviewChanged as exc:
+            return self.send(409, {'error': str(exc)})
         except (ValueError, TypeError, KeyError) as exc:
             return self.send(400, {'error': str(exc)})
         except Exception as exc:

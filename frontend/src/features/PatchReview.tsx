@@ -9,13 +9,15 @@ export function PatchReview({
   delivery,
   token,
   openArtifact,
+  reload,
   act,
 }: {
   task: Task;
   delivery: PreparedDelivery;
   token: string;
   openArtifact: (path: string) => void;
-  act: (name: string) => Promise<unknown>;
+  reload: () => Promise<boolean>;
+  act: (name: string, onConflict: () => void) => Promise<unknown>;
 }) {
   const receiptPath = task.artifacts.find((path) =>
     path.endsWith(`/receipt-${task.revision}.json`),
@@ -28,6 +30,8 @@ export function PatchReview({
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const preview = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
   const previewId = useId();
@@ -40,13 +44,19 @@ export function PatchReview({
   );
   const lines = evidence?.patch.split(/\r?\n/, 3);
   useEffect(() => {
-    if (!delivery.patch_available || !receiptPath) return;
+    if (conflict || !delivery.patch_available || !receiptPath) return;
     setEvidence(undefined);
     setLoadError("");
     let current = true;
-    const read = (path: string) =>
-      api<string>(token, "/api/artifact?path=" + encodeURIComponent(path));
-    Promise.all([read(delivery.patch_path), read(receiptPath)])
+    const read = (path: string, expected?: string) => {
+      const query = new URLSearchParams({ path });
+      if (expected) query.set("expected_sha256", expected);
+      return api<string>(token, "/api/artifact?" + query.toString());
+    };
+    Promise.all([
+      read(delivery.patch_path, delivery.patch_sha256),
+      read(receiptPath),
+    ])
       .then(async ([patch, rawReceipt]) => {
         const receipt: {
           revision?: number;
@@ -65,7 +75,7 @@ export function PatchReview({
         if (current) setEvidence({ patch, exitCode: receipt.exit_code, log });
       })
       .catch((e) => {
-        if (current) setLoadError(String(e));
+        if (current) setLoadError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       current = false;
@@ -76,13 +86,18 @@ export function PatchReview({
     delivery.patch_available,
     receiptPath,
     task.revision,
+    delivery.patch_sha256,
+    conflict,
     attempt,
   ]);
 
   const awaitingReview =
     task.status === "review" && task.route.task_kind !== "pr-review";
   const ready = Boolean(
-    delivery.patch_available && receiptPath && evidence?.exitCode === 0,
+    !conflict &&
+    delivery.patch_available &&
+    receiptPath &&
+    evidence?.exitCode === 0,
   );
   const deliver = delivery.commit_sha
     ? delivery.pushed_at
@@ -93,7 +108,12 @@ export function PatchReview({
     if (pending) return;
     setPending(true);
     try {
-      await act(name);
+      await act(name, () => {
+        setConflict(true);
+        setEvidence(undefined);
+        setExpanded(false);
+        setLoadError("");
+      });
     } finally {
       setPending(false);
     }
@@ -118,7 +138,31 @@ export function PatchReview({
           }}
         />
       )}
-      {loadError ? (
+      {conflict ? (
+        <div role="status" className="review-conflict">
+          <p>
+            These changes are no longer current. Review the latest evidence
+            before deciding. No action was applied.
+          </p>
+          <Button
+            variant="outline"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                if (await reload()) {
+                  setAttempt((n) => n + 1);
+                  setConflict(false);
+                }
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            {refreshing ? "Refreshing review…" : "Refresh current review"}
+          </Button>
+        </div>
+      ) : loadError ? (
         <div>
           <p role="status">Could not load review evidence. {loadError}</p>
           <Button

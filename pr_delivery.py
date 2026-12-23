@@ -194,8 +194,19 @@ def _commit_locked(task_id,actor):
     return snapshot(task_id)
 
 
-def commit(task_id,actor):
-    with services.A.gate():return _commit_locked(task_id,actor)
+def _owner_operation(operation, task_id, actor, viewed):
+    app = services.A
+    with app.gate():
+        if viewed:
+            if actor != 'authenticated-owner':
+                raise ValueError('Review requires an authenticated owner action')
+            with app.db() as conn:
+                viewed.check(app, conn, task_id, require_patch=True)
+        return operation(task_id, actor)
+
+
+def commit(task_id,actor, *, viewed=None):
+    return _owner_operation(_commit_locked, task_id, actor, viewed)
 
 
 def _push_locked(task_id,actor):
@@ -222,8 +233,8 @@ def _push_locked(task_id,actor):
     return snapshot(task_id)
 
 
-def push(task_id,actor):
-    with services.A.gate():return _push_locked(task_id,actor)
+def push(task_id,actor, *, viewed=None):
+    return _owner_operation(_push_locked, task_id, actor, viewed)
 
 
 def _create_pr_locked(task_id,actor):
@@ -268,8 +279,8 @@ def _create_pr_locked(task_id,actor):
     return snapshot(task_id)
 
 
-def create_pr(task_id,actor):
-    with services.A.gate():return _create_pr_locked(task_id,actor)
+def create_pr(task_id,actor, *, viewed=None):
+    return _owner_operation(_create_pr_locked, task_id, actor, viewed)
 
 
 def automatic_delivery(task_id):

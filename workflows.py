@@ -7,6 +7,7 @@ import time
 import services
 import control
 import output_safety
+from review_intent import ViewedReview
 from engineering_policy import PONYTAIL_POLICY, pstack_guidance
 
 PLAN_SCHEMA={'type':'object','properties':{'subtasks':{'type':'array','minItems':0,'maxItems':3,'items':{
@@ -238,8 +239,9 @@ def preflight(task,job,artifact):
     return False
 
 
-def action(task_id,conversation,name,actor=None):
+def action(task_id,conversation,name,actor=None, *, expected_revision=None, expected_patch_sha256=None):
     a=services.A
+    viewed = ViewedReview.parse(name, expected_revision, expected_patch_sha256)
     if name=='refresh_pr':
         if actor!='authenticated-owner':raise ValueError('Pull-request reconciliation requires an authenticated owner action')
         with a.db() as c:
@@ -253,7 +255,8 @@ def action(task_id,conversation,name,actor=None):
             if not c.execute('SELECT 1 FROM paw_jobs WHERE task_id=? AND conversation=?',(task_id,conversation)).fetchone():
                 raise ValueError('Task does not belong to this conversation')
         import pr_delivery
-        result={'commit_prepared':pr_delivery.commit,'push_prepared':pr_delivery.push,'create_pr':pr_delivery.create_pr}[name](task_id,actor)
+        operation={'commit_prepared':pr_delivery.commit,'push_prepared':pr_delivery.push,'create_pr':pr_delivery.create_pr}[name]
+        result=operation(task_id,actor,viewed=viewed) if viewed else operation(task_id,actor)
         return {'task_id':task_id,'action':name,'delivery':result}
     with a.gate(),a.db() as c:
         job=c.execute('SELECT * FROM paw_jobs WHERE task_id=? AND conversation=?',(task_id,conversation)).fetchone()
@@ -290,6 +293,9 @@ def action(task_id,conversation,name,actor=None):
                     c.execute("UPDATE paw_jobs SET cancel=0,paused=0,stage='queued',error=NULL WHERE task_id=?",(child['task_id'],))
                     if ct.status=='blocked':a.KB.unblock_task(c,child['task_id'])
         elif name=='accept_review':
+            if viewed:
+                if actor != 'authenticated-owner':raise ValueError('Review requires an authenticated owner action')
+                viewed.check(a, c, task_id)
             if task.status!='review':raise ValueError('Task is not in review')
             if job['kind']=='pr_review':raise ValueError('A pull-request review can complete only after authenticated GitHub readback confirms MERGED')
             route = json.loads(job['route'])

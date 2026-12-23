@@ -236,6 +236,7 @@ function App({
             : data.resources.repositories[0] || "",
         );
         setConnectionError("");
+        return true;
       }
     } catch (e) {
       if (n !== latest.current || !sameRequest(owner)) return;
@@ -304,7 +305,7 @@ function App({
     show("Chat");
     setDrawer(false);
   }
-  async function action(path: string, data: unknown) {
+  async function action(path: string, data: unknown, onConflict?: () => void) {
     const owner = { ...viewScope.current };
     setError("");
     try {
@@ -312,8 +313,13 @@ function App({
       await refresh();
       return out;
     } catch (e) {
-      if (sameRequest(owner) && owner.page === viewScope.current.page)
-        setError(String(e));
+      if (sameRequest(owner) && owner.page === viewScope.current.page) {
+        if (e instanceof ApiError && e.status === 409 && onConflict) {
+          onConflict();
+          return;
+        }
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
   }
   const tasks = [
@@ -1487,6 +1493,7 @@ function App({
           token={token}
           error={notice}
           action={action}
+          reloadReview={async () => Boolean(await refresh())}
           open={openTask}
           onConversation={() => enterTaskThread(task)}
           close={() => {

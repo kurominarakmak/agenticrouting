@@ -28,6 +28,7 @@ export function TaskInspector({
   token,
   error,
   action,
+  reloadReview,
   open,
   onConversation,
   close,
@@ -36,7 +37,12 @@ export function TaskInspector({
   related: Task[];
   token: string;
   error: string;
-  action: (path: string, data: unknown) => Promise<unknown>;
+  action: (
+    path: string,
+    data: unknown,
+    onConflict?: () => void,
+  ) => Promise<unknown>;
+  reloadReview: () => Promise<boolean>;
   open: (id: string) => void;
   onConversation: () => void;
   close: () => void;
@@ -76,6 +82,11 @@ export function TaskInspector({
       if (n === seq.current) setReading(false);
     }
   }
+  const missingPreparedEvidence =
+    task.status === "review" &&
+    (task.route.task_kind === "coding" ||
+      ["single", "team"].includes(task.route.workflow)) &&
+    task.delivery?.revision !== task.revision;
   return (
     <Modal
       title="Task inspector"
@@ -99,7 +110,12 @@ export function TaskInspector({
             </span>
           )}
         </div>
-        {task.activity && <p>{task.activity}</p>}
+        {task.activity && (
+          <p>
+            <span className="subtle">Last task update: </span>
+            {task.activity}
+          </p>
+        )}
       </div>
       {task.route.upstream_repo && (
         <p>Upstream repository · {task.route.upstream_repo}</p>
@@ -120,14 +136,36 @@ export function TaskInspector({
           delivery={task.delivery}
           token={token}
           openArtifact={openArtifact}
-          act={(name) =>
-            action("/api/task/action", {
-              task_id: task.id,
-              conversation: task.conversation,
-              action: name,
-            })
+          reload={reloadReview}
+          act={(name, onConflict) =>
+            action(
+              "/api/task/action",
+              {
+                task_id: task.id,
+                conversation: task.conversation,
+                action: name,
+                expected_revision: task.revision,
+                expected_patch_sha256: task.delivery!.patch_sha256,
+              },
+              onConflict,
+            )
           }
         />
+      )}
+      {missingPreparedEvidence && (
+        <section className="card" aria-label="Current review evidence">
+          <h2>Owner review</h2>
+          <p role="status">
+            Prepared changes are unavailable for this revision. Refresh to check
+            for current evidence.
+          </p>
+          <Button variant="outline" onClick={() => void reloadReview()}>
+            Refresh current review
+          </Button>
+          <Button variant="primary" disabled>
+            Accept verified changes
+          </Button>
+        </section>
       )}
       {reading && <p role="status">Reading artifact…</p>}
       {artifact && (
@@ -174,6 +212,7 @@ export function TaskInspector({
           ...(task.approval === "pending" ? ["approve"] : []),
           ...(task.status === "review" &&
           task.route.task_kind !== "pr-review" &&
+          !missingPreparedEvidence &&
           task.delivery?.revision !== task.revision
             ? ["accept_review"]
             : []),
@@ -208,6 +247,9 @@ export function TaskInspector({
                 task_id: task.id,
                 conversation: task.conversation,
                 action: a,
+                ...(a === "accept_review"
+                  ? { expected_revision: task.revision }
+                  : {}),
               });
             }}
           >

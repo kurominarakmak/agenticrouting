@@ -147,7 +147,7 @@ export interface Snapshot {
   worker: { online: boolean };
   resources: { repositories: string[] };
   // Provider-neutral AI adapters are distinct from execution harnesses.
-  registry: { runtimes: Runtime[]; providers?: ProviderModel[] };
+  registry: { runtimes: Runtime[]; providers?: ProviderModel[]; observed_at?:number };
   settings: {
     routing: string;
     review_before_done: boolean;

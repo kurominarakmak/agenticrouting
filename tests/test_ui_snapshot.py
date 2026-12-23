@@ -2,13 +2,13 @@
 import json
 import unittest
 import app
-from test_app import PilotTests as _Fixture
+import test_app as test_support
 
 
 class WorkspaceWindowTests(unittest.TestCase):
-    setUp = _Fixture.setUp
-    tearDown = _Fixture.tearDown
-    request = _Fixture.request
+    setUp = test_support.PilotTests.setUp
+    tearDown = test_support.PilotTests.tearDown
+    request = test_support.PilotTests.request
 
     def test_unread_total_includes_notifications_outside_latest_fifty(self):
         with app.db() as c:

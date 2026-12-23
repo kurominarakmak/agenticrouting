@@ -10,6 +10,7 @@ export function ModelsView({snapshot,discover,settings}:{snapshot:Snapshot|null;
     action={<Button variant="outline" onClick={settings}><Icon name="settings"/>Provider settings</Button>}/>
     <div className="models-actions"><Button variant="outline" disabled={pending||!snapshot} onClick={()=>void run()}><Icon name="pulse"/>{pending?"Refreshing…":"Refresh inventory"}</Button>
       {result&&(result.error?<span role="alert">{result.error}</span>:<small role="status">Inventory refreshed.</small>)}</div>
+    {typeof snapshot?.registry.observed_at==="number"&&<small className="inventory-date">Last checked <time dateTime={new Date(snapshot.registry.observed_at*1000).toISOString()}>{new Date(snapshot.registry.observed_at*1000).toLocaleString()}</time></small>}
     <Panel icon="models" title="Execution runtimes" description="Availability comes from your connected workspace.">
       {!snapshot?<p role="status">Loading runtimes…</p>:!snapshot.registry.runtimes.length?<EmptyState icon="models" title="No runtimes reported."/>:snapshot.registry.runtimes.slice().sort((a,b)=>Number(b.available)-Number(a.available)).map(r=>
         <article className="record-row model-inventory-row" key={r.id}><div className="record-heading"><strong>{r.name}</strong><Badge tone={r.available?"ready":"attention"}>{r.available?"Ready":"Setup needed"}</Badge></div>

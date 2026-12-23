@@ -13,7 +13,8 @@ import {Icon,Modal,TaskCard} from "./components/System";
 import {Topbar,Sidebar,type Page} from "./components/WorkspaceShell";
 import {CommandMenu} from "./components/CommandMenu";
 import {ChatWelcome} from "./features/ChatWelcome";
-import {TasksView} from "./features/TasksView";
+import {pageAt,pushView} from "./navigation";
+import {TasksView,needsAttention,useTaskFilters} from "./features/TasksView";
 import {ModelsView} from "./features/ModelsView";
 import {KnowledgeView,useKnowledge} from "./features/KnowledgeView";
 import {TaskInspector} from "./features/TaskInspector";
@@ -42,7 +43,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     [conversation, setConversation] = useState(
       localStorage.getItem("pawConversation") || "",
     ),
-    [page, setPage] = useState<Page>("Chat"),
+    [page, setPage] = useState<Page>(()=>pageAt(window.location.hash)),
     [selected, setSelected] = useState<string | null>(null),
     [error, setError] = useState(authNotice),
     [connectionError, setConnectionError] = useState(""),
@@ -70,7 +71,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const viewScope=useRef({token,conversation,selected,page});viewScope.current={token,conversation,selected,page};
   const sameRequest=(owner:typeof viewScope.current)=>{const now=viewScope.current;return owner.token===now.token&&owner.conversation===now.conversation&&owner.selected===now.selected;};
   const showActivity = activityPreference ?? (Boolean(conversation) && window.matchMedia("(min-width: 1080px)").matches);
-  const knowledge=useKnowledge(page==="Knowledge",token);
+  const knowledge=useKnowledge(page==="Knowledge",token),taskFilters=useTaskFilters();
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (e.key === "Escape") setDrawer(false);
@@ -84,6 +85,14 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const workspaceRef = useRef<HTMLDivElement>(null);
   const drawerToggle = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  useEffect(()=>{
+    function travel(){const next=pageAt(window.location.hash);if(next===viewScope.current.page)return;
+      navigationSerial.current++;setSearchOpen(false);setDrawer(false);setSelected(null);setNotifications(false);setError("");setPage(next);
+      requestAnimationFrame(()=>mainRef.current?.focus());}
+    window.addEventListener("popstate",travel);window.addEventListener("hashchange",travel);
+    return ()=>{window.removeEventListener("popstate",travel);window.removeEventListener("hashchange",travel);};
+  },[]);
+  function show(page:Page){pushView(page);setPage(page);}
   const focusMainAfterMenu = useRef(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -126,12 +135,12 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           for (const n of data.notifications.filter(
             (n) => n.id > lastNotification.current,
           ))
-            new Notification("Syntropic", { body: n.text, tag: String(n.id) });
+            try{new Notification("Syntropic", { body: n.text, tag: String(n.id) });}catch{/* The in-app inbox remains authoritative. */}
         lastNotification.current = Math.max(
           lastNotification.current,
           ...data.notifications.map((n) => n.id),
         );
-        setS(data);
+        setS(previous=>previous&&(previous.registry.observed_at||0)>(data.registry.observed_at||0)?{...data,registry:previous.registry}:data);
         setRepo((current) => current === "__project_alias__" || data.resources.repositories.includes(current)
           ? current
           : (data.resources.repositories[0] || ""));
@@ -149,9 +158,19 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     void poll();
     return ()=>{stopped=true;window.clearTimeout(id);latest.current++;};
   }, [token, conversation, selected]);
+  async function refreshInventory(){
+    const owner=viewScope.current.token;
+    let registry=await api<Snapshot["registry"]>(token,"/api/models?refresh=1");
+    if(!Array.isArray(registry?.runtimes)){
+      // Compatible older endpoints may acknowledge discovery without returning the inventory.
+      registry=(await api<Snapshot>(token,"/api/state")).registry;
+      if(!Array.isArray(registry?.runtimes))throw Error("The workspace did not return a current model inventory.");
+    }
+    if(owner===viewScope.current.token)setS(current=>current?{...current,registry}:current);
+  }
   function navigate(next:Page) {
     navigationSerial.current++;
-    if(drawer)focusMainAfterMenu.current=true;setDrawer(false);setPage(next);
+    if(drawer)focusMainAfterMenu.current=true;setDrawer(false);show(next);
   }
   function choose(id: string, restoredDraft?:string) {
     if(id!==viewScope.current.conversation)setRevision(null);
@@ -163,7 +182,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     setConversation(id);
     if (drawer) focusMainAfterMenu.current = true;
     localStorage.setItem("pawConversation", id);
-    setPage("Chat");setDrawer(false);
+    show("Chat");setDrawer(false);
   }
   async function action(path: string, data: unknown) {
     const owner={...viewScope.current};setError("");
@@ -183,7 +202,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
       (t) => !["done", "archived", "cancelled"].includes(t.status),
     ),
     task = tasks.find((t) => t.id === selected);
-  const attention = active.filter((t) => ["awaiting_approval", "review", "blocked", "failed", "triage"].includes(t.status));
+  const attention=active.filter(needsAttention);
   const conversations=[...(s?.conversations||[]),...olderConversations.filter(c=>!s?.conversations.some(x=>x.id===c.id))];
   const unread=s ? s.notification_unread_total ?? s.notifications.filter(n=>n.seen===0||n.seen===false).length : undefined;
   const windowOffset=nextOffset===undefined ? s?.task_next_offset===undefined ? (s&&s.task_total>100?100:null) : s.task_next_offset : nextOffset;
@@ -363,7 +382,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     <>
       <div className={drawer ? "shell sidebar-open" : "shell"}>
         <Sidebar drawer={drawer} closeRef={drawerClose} onClose={()=>setDrawer(false)} page={page} navigate={navigate}
-          onNew={()=>newDraft("ask")} attention={attention} openTask={openTask} conversations={conversations} choose={choose}
+          onNew={()=>newDraft("ask")} attention={attention} allAttention={()=>{taskFilters.filterBy("attention");taskFilters.edit("");navigate("Tasks");}} openTask={openTask} conversations={conversations} choose={choose}
           active={conversation} loading={!s} more={s&&s.conversation_total>conversations.length?<Button onClick={async()=>{
             try{const older=await api<Snapshot["conversations"]>(token,"/api/conversations?offset="+conversations.length);
               setOlderConversations(old=>[...new Map([...old,...older].map(c=>[c.id,c])).values()]);
@@ -454,10 +473,10 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                 )}
               </div>
             )}
-            {page==="Tasks"&&<TasksView all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
-            {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={async()=>{await api(token,"/api/models?refresh=1");await refresh();}} settings={()=>navigate("Settings")}/>}
+            {page==="Tasks"&&<TasksView filters={taskFilters} all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
+            {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={refreshInventory} settings={()=>navigate("Settings")}/>}
             {page==="Knowledge"&&<KnowledgeView model={knowledge} snapshot={s} token={token} action={action} open={openTask}/>}
-            {page==="Settings"&&<SettingsView snapshot={s} theme={theme} token={token} refresh={refresh} action={action} runtimeName={runtimeName} disconnect={()=>disconnect()}/>}
+            {page==="Settings"&&<SettingsView snapshot={s} theme={theme} discover={refreshInventory} action={action} runtimeName={runtimeName} disconnect={()=>disconnect()}/>}
           </main>
           {page === "Chat" && (
             <div className="composer-area">

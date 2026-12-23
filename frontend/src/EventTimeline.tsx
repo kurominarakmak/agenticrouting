@@ -28,12 +28,13 @@ export function EventTimeline({
   token: string;
 }) {
   const [events, setEvents] = useState<AgentEvent[]>([]),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [replayed,setReplayed]=useState(false);
   useEffect(() => {
     let active = true,
       cursor = 0;
     const abort = new AbortController();
-    setEvents([]);
+    setEvents([]);setReplayed(false);
     setError("");
     const accept = (event: AgentEvent) => {
       if (
@@ -59,6 +60,7 @@ export function EventTimeline({
           for (const e of page.events) accept(e);
           more = page.has_more;
         }
+        setReplayed(true);
         while (active) {
           const response = await fetch(
             `/api/events/stream?task=${encodeURIComponent(task)}&revision=${revision}&after=${cursor}`,
@@ -76,7 +78,7 @@ export function EventTimeline({
           try {
             while (active) {
               const { value, done } = await reader.read();
-              if (done) break;
+              if (done) throw Error("Live connection ended; reconnecting from the last event.");
               pending += decoder.decode(value, { stream: true });
               let at;
               while ((at = pending.indexOf("\n\n")) >= 0) {
@@ -125,6 +127,7 @@ export function EventTimeline({
       <small>
         Durable replay and live execution facts · revision {revision}
       </small>
+      {!replayed&&!error&&<p role="status">Loading recorded events…</p>}
       {error && <p role="status">{error}</p>}
       <ol>
         {events.map((e) => (
@@ -146,7 +149,7 @@ export function EventTimeline({
           </li>
         ))}
       </ol>
-      {!events.length && !error && (
+      {replayed && !events.length && !error && (
         <p>No execution events recorded for this revision yet.</p>
       )}
     </section>

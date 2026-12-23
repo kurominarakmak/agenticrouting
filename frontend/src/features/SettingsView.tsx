@@ -1,16 +1,16 @@
 import {useEffect,useRef,useState} from "react";
-import {api,type Snapshot} from "../api";
+import {type Snapshot} from "../api";
 import {AppearanceControl,type Appearance} from "../components/Appearance";
 import {PageHeading,Panel} from "../components/System";
 import {Button} from "../vendor/Button";
 import {Json} from "../renderers";
 import {AgentSettings} from "../AgentSettings";
 
-type Props={snapshot:Snapshot|null;token:string;theme:{mode:Appearance;change:(m:Appearance)=>void};refresh:()=>Promise<void>;
+type Props={snapshot:Snapshot|null;theme:{mode:Appearance;change:(m:Appearance)=>void};discover:()=>Promise<void>;
   disconnect:()=>void;runtimeName:(id:string)=>string;action:(path:string,data:unknown)=>Promise<unknown>};
 const routingModes=["auto","local-only","codex-chatgpt","claude-subscription","glm-coding-plan","dsh-local"];
 function permission(){return "Notification" in window?Notification.permission:"unavailable";}
-export function SettingsView({snapshot:s,token,theme,refresh,disconnect,runtimeName,action}:Props){
+export function SettingsView({snapshot:s,theme,discover,disconnect,runtimeName,action}:Props){
   const [browser,setBrowser]=useState(permission),[saving,setSaving]=useState(false),[alertStatus,setAlertStatus]=useState("");
   const lock=useRef(false);
   useEffect(()=>{const onFocus=()=>setBrowser(permission());window.addEventListener("focus",onFocus);return ()=>window.removeEventListener("focus",onFocus);},[]);
@@ -40,7 +40,7 @@ export function SettingsView({snapshot:s,token,theme,refresh,disconnect,runtimeN
     </Panel>
     <details className="card settings-advanced"><summary>Providers, agents, and delivery</summary>
       {s?<AgentSettings value={s.settings.orchestration} inventory={s.registry.providers||[]} runtimes={s.registry.runtimes||[]} repositories={s.resources.repositories||[]}
-        save={orchestration=>action("/api/settings",{orchestration})} refreshModels={async()=>{await api(token,"/api/models?refresh=1");await refresh();}}/>:<p role="status">Loading configuration…</p>}</details>
+        save={orchestration=>action("/api/settings",{orchestration})} refreshModels={discover}/>:<p role="status">Loading configuration…</p>}</details>
     <details className="card"><summary>Remote setup and configuration</summary><p>Private remote setup: <code>python3 ops.py remote</code>. Requires Tailscale Serve and token authentication.</p>
       <Json value={s?.settings} label="Current settings"/></details><Button variant="outline" onClick={disconnect}>Sign out</Button></>;
 }

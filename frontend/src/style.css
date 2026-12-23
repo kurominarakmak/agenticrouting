@@ -603,7 +603,7 @@ button[class] {
 button:disabled {
   opacity: 0.5;
 }
-.workspace header button:first-child {
+.workspace header > button:first-child {
   display: none;
 }
 @media (max-width: 959px) {
@@ -618,7 +618,7 @@ button:disabled {
     width: 280px;
     box-shadow: 0 0 0 100vmax var(--shade);
   }
-  .workspace header button:first-child {
+  .workspace header > button:first-child {
     display: inline-flex;
   }
 }

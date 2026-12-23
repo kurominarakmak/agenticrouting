@@ -3,11 +3,13 @@ import type {Task} from "../api";
 import {Badge,EmptyState,Icon,PageHeading,TaskCard} from "../components/System";
 import {Button} from "../vendor/Button";
 const lanes=["To Do","In Progress","In Review","Blocked","Done"];
-const statuses={all:"All statuses",active:"Active",failed:"Failed",cancelled:"Cancelled",paused:"Paused",awaiting_approval:"Awaiting approval",done:"Completed"};
-export function TasksView({all,loaded,busy,more,loadMore,onOpen,onNew}:{all:Task[];loaded:boolean;busy:boolean;more:boolean;loadMore:()=>void;onOpen:(id:string)=>void;onNew:()=>void}){
-  const [query,setQuery]=useState(""),[filter,setFilter]=useState("all");
+export function needsAttention(t:Task){return ["awaiting_approval","review","blocked","failed","triage"].includes(t.status);}
+export function useTaskFilters(){const [query,edit]=useState(""),[filter,filterBy]=useState("all");return {query,edit,filter,filterBy};}
+const statuses={all:"All statuses",attention:"Needs attention",active:"Active",failed:"Failed",cancelled:"Cancelled",paused:"Paused",awaiting_approval:"Awaiting approval",done:"Completed"};
+export function TasksView({filters,all,loaded,busy,more,loadMore,onOpen,onNew}:{filters:ReturnType<typeof useTaskFilters>;all:Task[];loaded:boolean;busy:boolean;more:boolean;loadMore:()=>void;onOpen:(id:string)=>void;onNew:()=>void}){
+  const {query,edit:setQuery,filter,filterBy:setFilter}=filters;
   const active=(t:Task)=>!["done","archived","cancelled"].includes(t.status);
-  const filtered=all.filter(t=>(filter==="all"||(filter==="active"?active(t):t.status===filter))&&(t.title+" "+t.id+" "+(t.repo||"")).toLowerCase().includes(query.trim().toLowerCase()));
+  const filtered=all.filter(t=>(filter==="all"||(filter==="active"?active(t):filter==="attention"?needsAttention(t):t.status===filter))&&(t.title+" "+t.id+" "+(t.repo||"")).toLowerCase().includes(query.trim().toLowerCase()));
   return <><PageHeading label="Workspace" title="Tasks" description="Follow work from the queue to its verified result." action={<Button variant="primary" onClick={onNew}><Icon name="plus"/>New task</Button>}/>
     <div className="task-filters"><label className="input-wrap"><Icon name="search"/><input aria-label="Search tasks" placeholder="Search loaded tasks…" value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <select aria-label="Filter status" value={filter} onChange={e=>setFilter(e.target.value)}>{Object.entries(statuses).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></div>

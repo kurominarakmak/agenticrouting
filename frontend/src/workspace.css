@@ -222,3 +222,6 @@ pre{background:var(--surface-raised);color:var(--secondary);border-radius:8px}
 .search-control .search-launch{padding-inline:7px 44px}
 .search-control>kbd{position:absolute;inset-inline-end:6px;pointer-events:none}
 @media(max-width:767px){.search-control>kbd{display:none}.search-control .search-launch{padding-inline:8px}}
+
+.rail-more{gap:7px;color:var(--accent);font-size:12px;min-height:30px;padding:0 9px}
+.inventory-date{margin:-6px 0 9px}.inventory-date time{font-variant-numeric:tabular-nums}

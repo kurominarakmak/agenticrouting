@@ -22,7 +22,7 @@ PIN = "9adc6071904dba099b667700f3ec177b3fb95eca"
 BROWSER_FILES = frozenset({
     "workspace.spec.ts", "bench.spec.ts", "product.spec.ts", "lifecycle.spec.ts",
     "ownership.spec.ts", "resilience.spec.ts", "access-and-actions.spec.ts",
-    "navigation-data.spec.ts", "stitch-journeys.spec.ts", "device-permission.spec.ts", "mobile-safe-area.spec.ts", "decision-review.spec.ts", "owner-intent.spec.ts", "draft-scope.spec.ts", "workspace-continuity.spec.ts", "settings-intent.spec.ts", "event-lifecycle.spec.ts", "project-scope-layout.spec.ts", "short-composer.spec.ts", "operator-list-entry.spec.ts",
+    "navigation-data.spec.ts", "stitch-journeys.spec.ts", "device-permission.spec.ts", "mobile-safe-area.spec.ts", "decision-review.spec.ts", "owner-intent.spec.ts", "draft-scope.spec.ts", "workspace-continuity.spec.ts", "settings-intent.spec.ts", "event-lifecycle.spec.ts", "project-scope-layout.spec.ts", "short-composer.spec.ts", "operator-list-entry.spec.ts", "connect-file.spec.ts",
 })
 LEGACY = {"app.js", "components.js", "style.css", "index.html", "config.example.json"}
 

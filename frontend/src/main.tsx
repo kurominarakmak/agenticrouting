@@ -19,7 +19,7 @@ import { useBrowserNotifications } from "./browserNotifications";
 import { ComposerPicker } from "./components/ComposerPicker";
 
 import { useAppearance } from "./components/Appearance";
-import { Icon, Modal, TaskCard } from "./components/System";
+import { Icon, TaskCard } from "./components/System";
 import { Topbar, Sidebar, type Page } from "./components/WorkspaceShell";
 import { CommandMenu } from "./components/CommandMenu";
 import { ChatWelcome } from "./features/ChatWelcome";
@@ -32,6 +32,7 @@ import {
 import { ModelsView } from "./features/ModelsView";
 import { KnowledgeView, useKnowledge } from "./features/KnowledgeView";
 import { TaskInspector } from "./features/TaskInspector";
+import { ConnectWorkspace } from "./features/ConnectWorkspace";
 import { Notifications } from "./features/Notifications";
 import { ApiError } from "./api";
 import "./tokens.css";
@@ -67,7 +68,6 @@ function App({
     text: string;
   } | null>(null);
   const [token, setToken] = useState(sessionStorage.getItem("pawToken") || ""),
-    [entry, setEntry] = useState(""),
     [s, setS] = useState<Snapshot | null>(null),
     [conversation, setConversation] = useState(
       localStorage.getItem("pawConversation") || "",
@@ -1444,52 +1444,15 @@ function App({
         />
       )}
       {!token && (
-        <Modal title="Connect to Syntropic" error={notice}>
-          <form
-            className="connect-form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                const serviceToken = entry.trim();
-                await api(serviceToken, "/api/state");
-                sessionStorage.setItem("pawToken", serviceToken);
-                setError("");
-                setToken(serviceToken);
-                setEntry("");
-              } catch (e) {
-                setError(String(e));
-              }
-            }}
-          >
-            <p className="subtle">
-              Paste the token printed when you start Syntropic, or choose its
-              local <code>state/token</code> file.
-            </p>
-            <label>
-              Service token
-              <input
-                type="password"
-                autoFocus
-                autoComplete="off"
-                value={entry}
-                onChange={(e) => setEntry(e.target.value)}
-              />
-            </label>
-            <label>
-              Choose local token file
-              <input
-                type="file"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (f && f.size < 1000) setEntry((await f.text()).trim());
-                }}
-              />
-            </label>
-            <Button type="submit" variant="primary" disabled={!entry.trim()}>
-              Connect workspace
-            </Button>
-          </form>
-        </Modal>
+        <ConnectWorkspace
+          notice={notice}
+          connect={async (serviceToken) => {
+            await api(serviceToken, "/api/state");
+            sessionStorage.setItem("pawToken", serviceToken);
+            setError("");
+            setToken(serviceToken);
+          }}
+        />
       )}
       {task && (
         <TaskInspector

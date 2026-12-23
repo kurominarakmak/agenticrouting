@@ -1919,3 +1919,11 @@ dialog {
 .settings-conflict {
   color: var(--warn);
 }
+
+.connect-form .connect-feedback {
+  margin: 0;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

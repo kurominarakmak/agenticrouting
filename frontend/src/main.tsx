@@ -1003,7 +1003,12 @@ function App({
                   }}
                   required
                 />
-                {revisionTarget && (
+                {s && s.conversation !== conversation && (
+                  <p role="status" className="subtle">
+                    Checking the current conversation and request scope…
+                  </p>
+                )}
+                {revisionTarget && s?.conversation === conversation && (
                   <section
                     className="revision-context"
                     aria-label="Revision target"

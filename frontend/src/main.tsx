@@ -1,10 +1,9 @@
 import { EffortControl, effortName } from "./EffortControl";
 import { AgentActivity } from "./AgentActivity";
-import { EventTimeline } from "./EventTimeline";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Button } from "./vendor/Button";
-import { api, stream, type Task, type Snapshot, type PreparedDelivery } from "./api";
+import { api, stream, type Task, type Snapshot } from "./api";
 import { Prose, Json, Structured } from "./renderers";
 import { AgentSettings } from "./AgentSettings";
 
@@ -15,13 +14,13 @@ import {CommandMenu} from "./components/CommandMenu";
 import {ChatWelcome} from "./features/ChatWelcome";
 import {TasksView} from "./features/TasksView";
 import {ModelsView} from "./features/ModelsView";
-import {ToolConnection} from "./features/ToolConnection";
+import {KnowledgeView,useKnowledge} from "./features/KnowledgeView";
+import {TaskInspector} from "./features/TaskInspector";
+import {Notifications} from "./features/Notifications";
 import {ApiError} from "./api";
 import "./tokens.css";
 import "./style.css";
 import "./workspace.css";
-type KnowledgeMatch = { id: string; path: string; ordinal: number; text: string };
-
 const workflowLabels = {
   single: "Single Agent",
   team: "Agent Team",
@@ -29,21 +28,12 @@ const workflowLabels = {
   answer: "Background answer",
 };
 
-const taskActions: Record<string, string> = {
-  approve: "Approve execution", accept_review: "Accept verified changes",
-  retry: "Retry task", resume: "Resume task", pause: "Pause task", cancel: "Cancel task",
-};
-type SavedFix = {
-  task_id: string; revision: number; repo: string; scope: "project" | "global";
-  share_frontier: boolean; symptom: string; cause: string; fix: string; check: string;
-};
 function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNotice:string}) {
   const theme=useAppearance(),[searchOpen,setSearchOpen]=useState(false);
   const [historyBusy,setHistoryBusy]=useState(false),[nextOffset,setNextOffset]=useState<number|null|undefined>(undefined);
-  const [knowledgeBusy,setKnowledgeBusy]=useState(false);
-  const knowledgeSerial=useRef(0),navigationSerial=useRef(0),draftSerial=useRef(0),artifactSerial=useRef(0),historySerial=useRef(0);
-  const inputRef=useRef<HTMLTextAreaElement>(null);
-  const [unreadPending,setUnreadPending]=useState(false);
+  const navigationSerial=useRef(0),draftSerial=useRef(0),historySerial=useRef(0);
+  const inputRef=useRef<HTMLTextAreaElement>(null), draftByThread=useRef(new Map<string,string>());
+  const [submission,setSubmission]=useState<{owner:string;text:string}|null>(null);
   const [token, setToken] = useState(sessionStorage.getItem("pawToken") || ""),
     [entry, setEntry] = useState(""),
     [s, setS] = useState<Snapshot | null>(null),
@@ -71,14 +61,6 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     [drawer, setDrawer] = useState(false),
     [notifications, setNotifications] = useState(false),
     [activityPreference, setShowActivity] = useState<boolean | null>(null),
-    [knowledgeQuery, setKnowledgeQuery] = useState(""),
-    [knowledgeSection, setKnowledgeSection] = useState<"files" | "fixes" | "notes">("files"),
-    [savedFixes, setSavedFixes] = useState<SavedFix[] | null>(null),
-    [savedFixError, setSavedFixError] = useState(""),
-    [knowledgeMatches, setKnowledgeMatches] = useState<KnowledgeMatch[] | null>(null),
-    [artifactRecord, setArtifact] = useState<{ path: string; text: string; owner:string } | null>(
-      null,
-    ),
     [history, setHistory] = useState<Task[]>([]),
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
@@ -86,7 +68,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const viewScope=useRef({token,conversation,selected,page});viewScope.current={token,conversation,selected,page};
   const sameRequest=(owner:typeof viewScope.current)=>{const now=viewScope.current;return owner.token===now.token&&owner.conversation===now.conversation&&owner.selected===now.selected;};
   const showActivity = activityPreference ?? (Boolean(conversation) && window.matchMedia("(min-width: 1080px)").matches);
-  useEffect(() => setArtifact(null), [selected]);
+  const knowledge=useKnowledge(page==="Knowledge",token);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (e.key === "Escape") setDrawer(false);
@@ -165,23 +147,12 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     void poll();
     return ()=>{stopped=true;window.clearTimeout(id);latest.current++;};
   }, [token, conversation, selected]);
-  useEffect(() => {
-    if (page !== "Knowledge" || knowledgeSection !== "fixes" || !token) return;
-    let current = true;
-    setSavedFixes(null);
-    setSavedFixError("");
-    api<SavedFix[]>(token, "/api/memory/verified-fix").then(
-      (fixes) => { if (current) setSavedFixes(fixes); },
-      (e) => { if (current) setSavedFixError(String(e)); },
-    );
-    return () => { current = false; };
-  }, [page, knowledgeSection, token]);
-
   function navigate(next:Page) {
-    navigationSerial.current++;knowledgeSerial.current++;setKnowledgeBusy(false);
+    navigationSerial.current++;
     if(drawer)focusMainAfterMenu.current=true;setDrawer(false);setPage(next);
   }
-  function choose(id: string) {
+  function choose(id: string, restoredDraft?:string) {
+    if(id!==viewScope.current.conversation||restoredDraft!==undefined){draftSerial.current++;setPrompt(restoredDraft??draftByThread.current.get(id)??"");}
     navigationSerial.current++;
     if (!id) {
       chooseIntent("ask");
@@ -192,13 +163,13 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     setPage("Chat");setDrawer(false);
   }
   async function action(path: string, data: unknown) {
-    setError("");
+    const owner={...viewScope.current};setError("");
     try {
       const out = await api<unknown>(token, path, data);
       await refresh();
       return out;
     } catch (e) {
-      setError(String(e));
+      if(sameRequest(owner)&&owner.page===viewScope.current.page)setError(String(e));
     }
   }
   const tasks = [
@@ -214,28 +185,14 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const unread=s ? s.notification_unread_total ?? s.notifications.filter(n=>n.seen===0||n.seen===false).length : undefined;
   const windowOffset=nextOffset===undefined ? s?.task_next_offset===undefined ? (s&&s.task_total>100?100:null) : s.task_next_offset : nextOffset;
   function openTask(id:string){navigationSerial.current++;setSelected(id);setDrawer(false);setError("");}
-  const artifactKey=task ? task.id+":"+task.revision : "";
-  const artifactOwner=useRef(artifactKey);artifactOwner.current=artifactKey;
-  const artifact=artifactRecord?.owner===artifactKey ? artifactRecord : null;
-  const notice = error || connectionError;
-  const artifactOutput = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (artifact) artifactOutput.current?.focus();
-  }, [artifact]);
-  async function openArtifact(path: string) {
-    const owner=artifactKey,n=++artifactSerial.current;
-    setError("");setArtifact(null);
-    try {const text=await api<string>(token,"/api/artifact?path="+encodeURIComponent(path));
-      if(n===artifactSerial.current&&owner===artifactOwner.current)setArtifact({path,text,owner});
-    } catch(e){if(n===artifactSerial.current&&owner===artifactOwner.current)setError("Could not open this artifact. "+String(e));}
-  }
+  const notice=error||connectionError;
   function card(t:Task){return <TaskCard key={t.id} task={t} onOpen={openTask}/>;}
   const pendingReply = useRef<AbortController | null>(null);
-  useEffect(()=>()=>{pendingReply.current?.abort();artifactSerial.current++;historySerial.current++;knowledgeSerial.current++;},[]);
+  useEffect(()=>()=>{pendingReply.current?.abort();historySerial.current++;},[]);
   function stopWaiting() {
     pendingReply.current?.abort();
     pendingReply.current = null;
-    setBusy(false);
+    setBusy(false);setSubmission(null);
     setLive("");
     setError("Stopped waiting. Check Chat or Tasks before sending again.");
     void refresh();
@@ -246,7 +203,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     const controller = new AbortController(), dispatch=navigationSerial.current, draft=draftSerial.current;
     const submitted=prompt, source=conversation;
     pendingReply.current = controller;
-    setBusy(true);
+    setBusy(true);setSubmission({owner:source,text:submitted});
     setLive(multiProjectRepos.length ? "Creating repository tasks…" : "Selecting a compatible runtime…");
     projectPicker.current?.removeAttribute("open");
     setError("");
@@ -280,8 +237,12 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           if (e.type === "result") {
             received = true;
             if(dispatch===navigationSerial.current&&viewScope.current.page==="Chat"&&source===viewScope.current.conversation){
-              choose(e.data.conversation);
-              if(draft===draftSerial.current)setPrompt(current=>current===submitted?"":current);
+              const latestDraft=draftByThread.current.get(source)||"";
+              const keep=draft===draftSerial.current&&latestDraft===submitted?"":latestDraft;
+              if(source!==e.data.conversation)draftByThread.current.delete(source);
+              draftByThread.current.set(e.data.conversation,keep);
+              // A stream result is navigation only while its originating context still owns it.
+              choose(e.data.conversation,keep);
             }
           }
         },
@@ -292,11 +253,11 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           "Connection closed before final result. Check history before retrying.",
         );
     } catch (e) {
-      if (pendingReply.current === controller) setError(String(e));
+      if (pendingReply.current === controller&&dispatch===navigationSerial.current) setError(String(e));
     } finally {
       if (pendingReply.current === controller) {
         pendingReply.current = null;
-        setBusy(false);
+        setBusy(false);setSubmission(null);
         setLive("");
         await refresh();
       }
@@ -305,7 +266,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
   const linkedMessages=new Set<string>();
   function newDraft(kind:"ask"|"task",example?:string){
     choose("");chooseIntent(kind);
-    if(example&&!prompt.trim()){setPrompt(example);draftSerial.current++;}
+    if(example&&!(draftByThread.current.get("")||"").trim()){draftByThread.current.set("",example);setPrompt(example);draftSerial.current++;}
     requestAnimationFrame(()=>inputRef.current?.focus());
   }
   async function loadMoreTasks(){
@@ -321,7 +282,8 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
     t.parent_id === task.id || task.dependencies.includes(t.id) || task.route.upstream_task === t.id,
   ) : [];
   const activityOpen = page === "Chat" && showActivity;
-  const chatStart = page === "Chat" && !conversation && !busy && !activityOpen;
+  const replyHere=busy&&submission?.owner===conversation;
+  const chatStart = page === "Chat" && !conversation && !replyHere && !activityOpen;
   const chatMessages = s?.conversation === conversation ? s?.messages ?? [] : [];
   const nativeRoutes = ["codex-chatgpt", "claude-subscription", "glm-coding-plan"];
   const providers = (s?.registry.providers || []).filter((p) => p.enabled).map((p) => "provider:" + p.id);
@@ -403,13 +365,13 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                 tasks={tasks.filter((task) => task.conversation === conversation)}
                 calls={s?.conversation === conversation ? s?.agent_calls ?? [] : []}
                 messages={s?.conversation === conversation ? s?.messages ?? [] : []}
-                busy={busy}
-                openTask={setSelected}
+                busy={replyHere}
+                openTask={openTask}
               />
             )}
             {page === "Chat" && (
               <div className="chat-stream">
-                {!conversation && !busy && (
+                {!conversation && !replyHere && (
                   <ChatWelcome intent={intent} start={newDraft}/>
                 )}
                 {chatMessages.map((m) => {
@@ -464,9 +426,9 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                     </article>
                   );
                 })}
-                {busy && (
-                  <article aria-live="polite">
-                    <p>{prompt}</p>
+                {replyHere && (
+                  <article className="pending-message" aria-live="polite" aria-label="Pending reply">
+                    <p>{submission.text}</p>
                     <Prose text={live} />
                   </article>
                 )}
@@ -474,112 +436,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
             )}
             {page==="Tasks"&&<TasksView all={tasks} loaded={!!s} busy={historyBusy} more={windowOffset!=null&&tasks.length<(s?.task_total??0)} loadMore={loadMoreTasks} onOpen={openTask} onNew={()=>newDraft("task")}/>}
             {page==="Models / Harnesses"&&<ModelsView snapshot={s} discover={async()=>{await api(token,"/api/models?refresh=1");await refresh();}} settings={()=>navigate("Settings")}/>}
-            {page === "Knowledge" && (
-              <>
-                <PageHeading label="Workspace library" title="Knowledge" description="Find indexed sources, verified fixes, and the notes your agents can use."/>
-                <div className="section-switch" role="group" aria-label="Knowledge sections">
-                  <Button aria-pressed={knowledgeSection === "files"} onClick={() => setKnowledgeSection("files")}>Indexed files</Button>
-                  <Button aria-pressed={knowledgeSection === "fixes"} onClick={() => setKnowledgeSection("fixes")}>Saved fixes</Button>
-                  <Button aria-pressed={knowledgeSection === "notes"} onClick={() => setKnowledgeSection("notes")}>Workspace notes</Button>
-                </div>
-                {knowledgeSection === "files" && <>
-                <form
-                  className="toolbar"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const serial=++knowledgeSerial.current;
-                    try {
-                      setError("");setKnowledgeBusy(true);
-                      setKnowledgeMatches(null);
-                      const response = await api<{ results: KnowledgeMatch[] }>(
-                        token,
-                        "/api/knowledge?q=" + encodeURIComponent(knowledgeQuery.trim()),
-                      );
-                      if(serial===knowledgeSerial.current)setKnowledgeMatches(response.results);
-                    } catch (e) {
-                      if(serial===knowledgeSerial.current)setError(String(e));
-                    }finally{if(serial===knowledgeSerial.current)setKnowledgeBusy(false);}
-                  }}
-                >
-                  <input
-                    aria-label="Search knowledge"
-                    placeholder="Search indexed files…"
-                    value={knowledgeQuery}
-                    onChange={(e)=>{knowledgeSerial.current++;setKnowledgeBusy(false);setKnowledgeMatches(null);setKnowledgeQuery(e.target.value);}}
-                  />
-                  <Button type="submit" disabled={!knowledgeQuery.trim()}>Search</Button>
-                </form>
-                {knowledgeBusy&&<p role="status">Searching indexed files…</p>}
-                {knowledgeMatches && (
-                  <section aria-labelledby="knowledge-results">
-                    <h2 id="knowledge-results">Search results</h2>
-                    {knowledgeMatches.length === 0 && <p role="status">No matching files.</p>}
-                    {knowledgeMatches.map((match) => (
-                      <article className="card" key={`${match.id}:${match.ordinal}`}>
-                        <h3>{match.path.split("/").at(-1)}</h3>
-                        <p className="knowledge-excerpt">{match.text}</p>
-                        <details>
-                          <summary>Source details</summary>
-                          <p>{match.path}</p>
-                          <Json value={match} label="Provenance record" />
-                        </details>
-                      </article>
-                    ))}
-                  </section>
-                )}
-                <Panel icon="repo" title="Source collections" description="Sync an allowlisted folder to make it searchable.">
-                {!s?<p role="status">Loading sources…</p>:!s.knowledge.roots.length?<EmptyState icon="file" title="No source folders configured."/>:null}
-                {s?.knowledge.roots.map((r) => (
-                  <article className="card" key={r.id}>
-                    <h3>{r.id}</h3>
-                    <p className="path-label">{r.path}</p>
-                    <Badge>
-                      {r.share_frontier ? "Remote model sharing allowed" : "Local only"}
-                    </Badge>
-                    <Button
-                      onClick={() =>
-                        action("/api/knowledge/index", { root: r.id })
-                      }
-                    >
-                      Sync
-                    </Button>
-                  </article>
-                ))}
-                </Panel>
-                <Panel icon="plug" title="Connected tools" description="Discover and run only tools your workspace permits to read.">
-                  {!s?<p role="status">Loading connections…</p>:!s.tools.length?<EmptyState icon="plug" title="No tools connected." description="Add an allowed server in the local configuration to make it available here."/>:null}
-                  {s?.tools.map(t=><ToolConnection key={JSON.stringify([t.name,t.enabled,t.allowed_tools])} server={t} token={token}/>)}
-                </Panel>
-                </>}
-                {knowledgeSection === "fixes" && (
-                  <section aria-label="Saved fixes">
-                    {savedFixError ? <p role="alert">{savedFixError}</p> : savedFixes === null ? <p role="status">Loading saved fixes…</p>
-                      : savedFixes.length === 0 ? <p>Save a verified fix from a completed task to find it here.</p>
-                      : savedFixes.map((fix) => (
-                      <article className="card saved-fix" key={`${fix.task_id}:${fix.revision}`}>
-                        <h2>{fix.symptom}</h2>
-                        <p>{fix.fix}</p>
-                        <small>{fix.scope === "global" ? "All projects" : fix.repo} · {fix.share_frontier ? "Remote model sharing allowed" : "Local only"}</small>
-                        <details><summary>Cause and verification</summary><p>{fix.cause}</p><p>{fix.check}</p></details>
-                        <Button onClick={() => setSelected(fix.task_id)}>Open source task</Button>
-                      </article>
-                    ))}
-                  </section>
-                )}
-                {knowledgeSection === "notes" && <>
-                <Memory save={(data) => action("/api/memory", data)} />
-                {s?.knowledge.memories.map((m, i) => (
-                  <article className="card" key={i}>
-                    <Badge>{m.kind}</Badge>
-                    <p>{m.text}</p>
-                    <small>
-                      {m.frontier ? "Remote model sharing allowed" : "Local only"}
-                    </small>
-                  </article>
-                ))}
-                </>}
-              </>
-            )}
+            {page==="Knowledge"&&<KnowledgeView model={knowledge} snapshot={s} token={token} action={action} open={openTask}/>}
             {page === "Settings" && (
               <>
                 <PageHeading label="Preferences" title="Settings" description="Make this workspace yours. Provider access and delivery permissions stay explicit."/>
@@ -663,6 +520,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   if (canSend) void send();
                 }}
               >
+                {busy&&!replyHere&&<small role="status" className="pending-other">Another conversation is waiting for a reply. You can draft here in the meantime.</small>}
                 <label className="sr-only" htmlFor="prompt">
                   Message
                 </label>
@@ -671,7 +529,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   placeholder={intent === "ask" ? "Ask Syntropic…" : "Describe a task for the worker…"}
                   value={prompt}
                   maxLength={12000}
-                  onChange={(e)=>{draftSerial.current++;setPrompt(e.target.value);}}
+                  onChange={(e)=>{draftSerial.current++;draftByThread.current.set(conversation,e.target.value);setPrompt(e.target.value);}}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -680,6 +538,10 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   }}
                   required
                 />
+                {(intent==="task"||route!=="auto"||effortLabel)&&<div className="request-context" aria-label="Current request options">
+                  {intent==="task"&&<span><Icon name="repo" size={12}/>{repo==="__project_alias__"?"Match project to request":repo||"No repository configured"}</span>}
+                  <span><Icon name="models" size={12}/>{modelLabel}</span>{effortLabel&&<span><Icon name="pulse" size={12}/>{effortName(effortLabel)} effort{fast&&canFast?" · Fast":""}</span>}
+                </div>}
                 <div className="composer-footer">
                   <div className="intent-control" role="group" aria-label="Message intent">
                     <Button aria-pressed={intent === "ask"} disabled={busy} onClick={() => chooseIntent("ask")}>Ask</Button>
@@ -687,7 +549,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                   </div>
                   {intent === "task" && <div className="task-choices">
                   <label className="composer-choice">
-                    <span className="choice-label">Workflow</span>
+                    <span className="choice-label">Execution mode</span>
                     <select aria-label="Execution mode" value={workflow} onChange={(e) => {
                       const mode = e.target.value as keyof typeof workflowLabels;
                       setWorkflow(mode);
@@ -698,7 +560,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                     </select>
                   </label>
                   <label className="composer-choice">
-                    <span className="choice-label">Project</span>
+                    <span className="choice-label">Repository</span>
                     <select aria-label="Repository" value={repo} onChange={(e) => {
                       const next = e.target.value;
                       setRepo(next);
@@ -723,6 +585,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                       <summary>{multiProjectRepos.length ? `${multiProjectRepos.length + 1} projects` : "Add projects"}</summary>
                       <fieldset className="model-panel project-panel">
                         <legend className="sr-only">Additional repositories</legend>
+                        <div className="picker-identity"><small>Primary repository</small><strong>{repo}</strong></div>
                         <p>Each project gets its own patch and approvals.</p>
                         {repositories.filter((name) => name !== repo).map((name) => (
                           <label key={name}>
@@ -773,12 +636,11 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                       }
                     }}
                   >
-                    <summary aria-label="Model and effort" aria-describedby="current-model">
-                      <span id="current-model">
-                        <span title={modelLabel}>{modelLabel}</span>
-                      </span>
+                    <summary aria-label="Model and effort" aria-describedby="model-identity" title={modelLabel}>
+                      <Icon name="models" size={14}/><span>Model</span>
                     </summary>
                     <div className="model-panel" role="group" aria-label="Model and effort settings">
+                      <div className="picker-identity"><small>Selected model</small><strong>{modelLabel}</strong></div>
                       <label className="model-field">Runtime
                         <select aria-label="Routing mode" value={route} onChange={(e) => changeRuntime(e.target.value)}>
                           {routes.map((id) => <option key={id} value={id}>{runtimeName(id)}</option>)}
@@ -814,6 +676,7 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                       {workflow === "team" && <small>Planner and Reviewer use their selections in Settings.</small>}
                     </div>
                   </details>
+                  <span className="sr-only" id="model-identity">{modelLabel}</span>
                   {(availableEfforts.length > 0 || canFast) && (
                     <details className="model-picker effort-picker"
                       onBlur={(event) => {
@@ -825,26 +688,26 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
                         event.currentTarget.open = false;
                         event.currentTarget.querySelector("summary")?.focus();
                       }}>
-                      <summary aria-label="Quick effort" title="Adjust effort and speed">
-                        {fast && canFast && <b aria-label="Fast mode on">ϟ</b>}
-                        {effortName(effortLabel)}
+                      <summary aria-label="Quick effort" aria-describedby="current-effort" title={effortName(effortLabel)+" effort"}>
+                        <Icon name="pulse" size={14}/><span>Effort</span>
+                        <span id="current-effort" className="sr-only">{effortName(effortLabel)}{fast&&canFast?" · Fast mode on":""}</span>
                       </summary>
                       <div className="model-panel" role="group" aria-label="Quick effort settings">{effortControl()}</div>
                     </details>
                   )}
                   <Button
-                    type={busy ? "button" : "submit"}
+                    type={replyHere ? "button" : "submit"}
                     className="composer-send"
-                    disabled={!busy && !canSend}
-                    aria-label={busy ? "Stop waiting" : intent === "ask" ? "Send message" : "Queue task"}
-                    title={busy ? "Stop waiting for this reply" : intent === "ask" ? "Send question" : "Queue task"}
-                    aria-keyshortcuts={busy ? undefined : "Control+Enter Meta+Enter"}
-                    onClick={busy ? (e) => {
+                    disabled={!replyHere && !canSend}
+                    aria-label={replyHere ? "Stop waiting" : intent === "ask" ? "Send message" : "Queue task"}
+                    title={replyHere ? "Stop waiting for this reply" : intent === "ask" ? "Send question" : "Queue task"}
+                    aria-keyshortcuts={replyHere ? undefined : "Control+Enter Meta+Enter"}
+                    onClick={replyHere ? (e) => {
                       e.preventDefault();
                       stopWaiting();
                     } : undefined}
                   >
-                    {busy ? <span className="stop-glyph" aria-hidden="true" /> : (
+                    {replyHere ? <span className="stop-glyph" aria-hidden="true" /> : (
                       <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M12 19V5m-6 6 6-6 6 6" />
                       </svg>
@@ -899,316 +762,10 @@ function App({disconnect,authNotice}:{disconnect:(reason?:string)=>void;authNoti
           </form>
         </Modal>
       )}
-      {task && (
-        <Modal
-          title="Task inspector"
-          error={notice}
-          close={() => {
-            setError("");
-            setSelected(null);
-            setArtifact(null);
-          }}
-        >
-          <h1>{task.title}</h1>
-          {task.repo && <p className="task-repo">Repository · {task.repo}</p>}
-          <Badge>Task {task.status.replaceAll("_", " ")}</Badge>
-          <p>{task.activity}</p>
-          {task.route.upstream_repo && <p>Upstream repository · {task.route.upstream_repo}</p>}
-          {task.delivery?.revision === task.revision && (
-            <PatchReview
-              key={[task.id,task.revision,task.delivery.patch_sha256,task.delivery.patch_path,task.delivery.patch_available,task.artifacts.find(p=>p.endsWith("/receipt-"+task.revision+".json"))].join(":")}
-              task={task}
-              delivery={task.delivery}
-              token={token}
-              openArtifact={openArtifact}
-              act={(name) => action("/api/task/action", { task_id: task.id, conversation: task.conversation, action: name })}
-            />
-          )}
-          {artifact && (
-            <section ref={artifactOutput} tabIndex={-1} className="artifact-preview" aria-label="Run artifact">
-              <h2>{artifact.path.split("/").at(-1)}</h2>
-              <Structured value={{ type: artifact.path.endsWith(".patch") ? "diff" : "terminal", text: artifact.text }} />
-            </section>
-          )}
-          {task.route.task_kind === "pr-review" && <section className="card"><h2>Pull request review status</h2><p>Only GitHub state is read. Syntropic cannot merge or deploy.</p><Button onClick={() => action("/api/task/action", { task_id: task.id, conversation: task.conversation, action: "refresh_pr" })}>Refresh GitHub status</Button></section>}
-          {task.error && <p role="alert">{task.error}</p>}
-          <div className="toolbar">
-            <Button
-              onClick={() => {
-                choose(task.conversation);
-                setSelected(null);
-              }}
-            >
-              {task.status==="triage"?"Revise in conversation":"Open conversation"}
-            </Button>
-            {[
-              ...(task.approval === "pending" ? ["approve"] : []),
-              ...(task.status === "review" && task.route.task_kind !== "pr-review" && task.delivery?.revision !== task.revision ? ["accept_review"] : []),
-              ...(["blocked", "failed", "cancelled"].includes(
-                task.status,
-              )
-                ? ["retry"]
-                : []),
-              ...(task.status === "paused" ? ["resume"] : []),
-              ...([
-                "running",
-                "planning",
-                "verifying",
-                "ready",
-                "waiting_dependency",
-              ].includes(task.status)
-                ? ["pause"]
-                : []),
-              ...(!["done", "archived", "cancelled"].includes(task.status)
-                ? ["cancel"]
-                : []),
-            ].map((a) => (
-              <Button
-                key={a}
-                onClick={() => {
-                  if (a === "cancel" && !window.confirm("Cancel this task? The worker will stop and keep the worktree.")) return;
-                  void action("/api/task/action", {
-                    task_id: task.id,
-                    conversation: task.conversation,
-                    action: a,
-                  });
-                }}
-              >
-                {taskActions[a]}
-              </Button>
-            ))}
-          </div>
-          {task.status === "done" && task.route.task_kind === "coding" &&
-            task.artifacts.some((path) => path.endsWith("/receipt-" + task.revision + ".json")) && (
-              <VerifiedFixForm key={task.id + ":" + task.revision} task={task}
-                save={(data) => action("/api/memory/verified-fix", data)} />
-              )}
-          {relatedTasks.length > 0 && (
-            <section>
-              <h2>Related tasks</h2>
-              {relatedTasks.map(card)}
-            </section>
-          )}
-          <details className="run-details">
-            <summary>Run details</summary>
-            <p>{task.route.runtime} · revision {task.revision} · attempts {task.attempts}</p>
-            {task.graph_node && <p>Workflow node: {task.graph_node}</p>}
-            <p className="subtle">Route source: {task.route.decision_source || "recorded on task"}{task.route.selection_reason ? ` · ${task.route.selection_reason}` : ""}</p>
-            {task.route.supervisor_decision && <Json value={task.route.supervisor_decision} label="Validated Supervisor proposal" />}
-            <Json value={{ route: task.route, plan: task.plan }} label="Routing and plan" />
-            {task.artifacts.length > 0 && (
-              <details>
-                <summary>Artifacts, logs &amp; diffs ({task.artifacts.length})</summary>
-                <ul className="artifact-list">
-                  {task.artifacts.map((path) => (
-                    <li key={path}>
-                      <Button onClick={() => openArtifact(path)}>{path.split("/").at(-1)}</Button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-            <Json value={task.runs} label="Execution and verification receipts" />
-            <EventTimeline task={task.id} revision={task.revision} token={token} />
-            {task.comments.length > 0 && (
-              <details>
-                <summary>Revision history</summary>
-                {task.comments.slice(-30).reverse().map((c, i) => (
-                  <article className="card" key={i}>
-                    <small>{new Date(c.created_at * 1000).toLocaleString()} · {c.author}</small>
-                    <p>{c.body}</p>
-                  </article>
-                ))}
-              </details>
-            )}
-          </details>
-        </Modal>
-      )}
-      {notifications && (
-        <Modal title="Notifications" error={notice} close={() => { setError(""); setNotifications(false); }}>
-          {!s?<p role="status">Loading notifications…</p>:s.notifications.length===0?<EmptyState icon="inbox" title="All caught up." description="New reviews, approvals, and task updates will appear here."/>:null}
-          {s?.notifications.map((n) => (
-            <article className="card" key={n.id}>
-              <Badge>{n.kind}</Badge>
-              <p>{n.text}</p>
-              {n.task_id && (
-                <Button
-                  onClick={() => {
-                    setSelected(n.task_id!);
-                    setNotifications(false);
-                  }}
-                >
-                  View task
-                </Button>
-              )}
-            </article>
-          ))}
-          <Button variant="outline" disabled={!unread||unreadPending} onClick={async()=>{setUnreadPending(true);try{await action("/api/notifications/seen",{});}finally{setUnreadPending(false);}}}>{unreadPending?"Saving…":"Mark as read"}</Button>
-        </Modal>
-      )}
+      {task && <TaskInspector key={task.id+":"+task.revision} task={task} related={relatedTasks} token={token} error={notice} action={action}
+        open={openTask} onConversation={()=>{choose(task.conversation);setSelected(null);}} close={()=>{setError("");setSelected(null);}}/>}
+      {notifications && <Notifications snapshot={s} unread={unread} error={notice} close={()=>{setError("");setNotifications(false);}} open={openTask} mark={()=>action("/api/notifications/seen",{})}/>}
     </>
-  );
-}
-function PatchReview({ task, delivery, token, openArtifact, act }: {
-  task: Task;
-  delivery: PreparedDelivery;
-  token: string;
-  openArtifact: (path: string) => void;
-  act: (name: string) => Promise<unknown>;
-}) {
-  const receiptPath = task.artifacts.find((path) => path.endsWith(`/receipt-${task.revision}.json`));
-  const [evidence, setEvidence] = useState<{ patch: string; exitCode: number; log?: string }>();
-  const [loadError, setLoadError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const [pending, setPending] = useState(false);
-  const preview = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!delivery.patch_available || !receiptPath) return;
-    let current = true;
-    const read = (path: string) => api<string>(token, "/api/artifact?path=" + encodeURIComponent(path));
-    Promise.all([read(delivery.patch_path), read(receiptPath)]).then(async ([patch, rawReceipt]) => {
-      const receipt: { revision?: number; exit_code?: number; verification_log?: string } = JSON.parse(rawReceipt);
-      if (receipt.revision !== task.revision || typeof receipt.exit_code !== "number") {
-        throw Error("Test results are unavailable for this revision.");
-      }
-      const log = receipt.verification_log ? await read(receipt.verification_log).catch(() => undefined) : undefined;
-      if (current) setEvidence({ patch, exitCode: receipt.exit_code, log });
-    }).catch((e) => { if (current) setLoadError(String(e)); });
-    return () => { current = false; };
-  }, [token, delivery.patch_path, delivery.patch_available, receiptPath, task.revision, attempt]);
-
-  const awaitingReview = task.status === "review" && task.route.task_kind !== "pr-review";
-  const ready = Boolean(delivery.patch_available && receiptPath && evidence?.exitCode === 0);
-  const deliver = delivery.commit_sha
-    ? (delivery.pushed_at ? { action: "create_pr", label: "Approve PR creation" } : { action: "push_prepared", label: "Approve push" })
-    : { action: "commit_prepared", label: "Approve local commit" };
-  async function approve(name: string) {
-    if (pending) return;
-    setPending(true);
-    try { await act(name); }
-    finally { setPending(false); }
-  }
-
-  return (
-    <section className="card delivery" aria-label="Prepared pull request">
-      <div className="review-heading">
-        <h2>Changes to review</h2>
-        <Badge tone={ready ? "ready" : "neutral"}>{ready ? "Tests passed" : evidence ? "Tests failed" : "Verification"}</Badge>
-      </div>
-      {loadError ? (
-        <div><p role="status">Could not load review evidence. {loadError}</p>
-          <Button variant="outline" onClick={() => { setLoadError(""); setAttempt((n) => n + 1); }}>Reload evidence</Button>
-        </div>
-      ) : evidence ? (
-        <>
-          <p>Independent tests {ready ? "passed" : "failed"} (exit code {evidence.exitCode}).</p>
-          {evidence.log && <details><summary>Test output</summary><pre>{evidence.log}</pre></details>}
-          <div className="toolbar">
-            <Button variant="outline" onClick={() => preview.current?.focus()}>Review patch</Button>
-            {delivery.body_available && <Button onClick={() => openArtifact(delivery.body_path)}>Read PR description</Button>}
-          </div>
-          <section ref={preview} tabIndex={-1} className="artifact-preview" aria-label="Artifact preview">
-            <h3>{delivery.patch_path.split("/").at(-1)}</h3>
-            <Structured value={{ type: "diff", text: evidence.patch }} />
-          </section>
-        </>
-      ) : <p role="status">{delivery.patch_available && receiptPath ? "Loading patch and test results…" : "Patch or test results are unavailable."}</p>}
-      <div className="review-next">
-        <h3>{awaitingReview ? "Owner review" : "Delivery"}</h3>
-        <p>Status: {delivery.status.replaceAll("_", " ")}</p>
-        {delivery.pr_url ? <p><a href={delivery.pr_url} target="_blank" rel="noreferrer">Open confirmed pull request</a></p>
-          : !delivery.publish_allowed && <p>Publication is blocked.</p>}
-        {awaitingReview ? (
-          <Button variant="primary" disabled={!ready || pending} onClick={() => void approve("accept_review")}>Accept verified changes</Button>
-        ) : task.status === "done" && delivery.publish_allowed && !delivery.pr_url && (
-          <Button variant="outline" disabled={!ready || pending} onClick={() => void approve(deliver.action)}>{deliver.label}</Button>
-        )}
-      </div>
-      <details><summary>Branch and patch details</summary>
-        <p>Branch <code>{delivery.branch}</code> · revision {delivery.revision}</p>
-        <p>Patch SHA-256 <code>{delivery.patch_sha256}</code></p>
-        {delivery.review_task_id && <p>PR review task {delivery.review_task_id}</p>}
-      </details>
-    </section>
-  );
-}
-
-function VerifiedFixForm({ task, save }: { task: Task; save: (data: unknown) => Promise<unknown> }) {
-  const [saving, setSaving] = useState(false);
-  return (
-    <details className="card">
-      <summary>{task.fix_memory_scope ? `Verified fix saved · ${task.fix_memory_scope}` : "Save verified fix to memory"}</summary>
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const values = new FormData(form);
-        setSaving(true);
-        try {
-          const saved = await save({
-            task_id: task.id, conversation: task.conversation, revision: task.revision,
-            symptom: values.get("symptom"), cause: values.get("cause"), fix: values.get("fix"),
-            check: values.get("check"), scope: values.get("scope"),
-            share_frontier: values.has("share_frontier"),
-          });
-          if (saved) form.closest("details")?.removeAttribute("open");
-        } finally {
-          setSaving(false);
-        }
-      }}>
-        <label>Symptom <textarea name="symptom" required maxLength={600} defaultValue={task.title} /></label>
-        <label>Root cause <textarea name="cause" required maxLength={600} /></label>
-        <label>Fix <textarea name="fix" required maxLength={600} /></label>
-        <label>Reproduction or verification check <textarea name="check" required maxLength={600} /></label>
-        <label>Reuse in <select name="scope" defaultValue={task.fix_memory_scope || "project"}>
-          <option value="project">This project</option>
-          <option value="global">All projects</option>
-        </select></label>
-        <label><input type="checkbox" name="share_frontier" /> Allow this lesson in remote model prompts, including subscription coding agents</label>
-        <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save verified fix"}</Button>
-      </form>
-    </details>
-  );
-}
-
-function Memory({ save }: { save: (data: unknown) => Promise<unknown> }) {
-  const [text, setText] = useState(""),
-    [kind, setKind] = useState("preference"),
-    [frontier, setFrontier] = useState(false);
-  return (
-    <form
-      className="card"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (await save({ kind, text, share_frontier: frontier })) setText("");
-      }}
-    >
-      <h2>Save a workspace note</h2>
-      <select
-        aria-label="Memory type"
-        value={kind}
-        onChange={(e) => setKind(e.target.value)}
-      >
-        {["preference", "evidence", "skill"].map((k) => (
-          <option key={k}>{k}</option>
-        ))}
-      </select>
-      <textarea
-        aria-label="Memory content"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        required
-        maxLength={4000}
-      />
-      <label>
-        <input
-          type="checkbox"
-          checked={frontier}
-          onChange={(e) => setFrontier(e.target.checked)}
-        />{" "}
-        Share with remote models
-      </label>
-      <Button type="submit">Save memory</Button>
-    </form>
   );
 }
 function WorkspaceRoot(){

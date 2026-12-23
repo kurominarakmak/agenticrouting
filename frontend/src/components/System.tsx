@@ -45,7 +45,7 @@ export function EmptyState({icon,title,description,action}:{icon:IconName;title:
   return <div className="empty-state"><span className="icon-tile"><Icon name={icon} size={20}/></span><strong role="status">{title}</strong>{description&&<p>{description}</p>}{action}</div>;
 }
 export function statusLabel(status:string){return ({done:"Completed",running:"In progress",verifying:"Verifying",review:"In review",ready:"Queued",awaiting_approval:"Awaiting approval",waiting_dependency:"Waiting on dependency"} as Record<string,string>)[status]||status.replaceAll("_"," ");}
-function taskTone(task:Task){return task.column==="Done"?"ready":task.column==="Blocked"||task.status==="awaiting_approval"?"attention":task.column==="In Progress"||task.column==="In Review"?"accent":"neutral";}
+export function taskTone(task:Task){return task.column==="Done"?"ready":task.column==="Blocked"||task.status==="awaiting_approval"?"attention":task.column==="In Progress"||task.column==="In Review"?"accent":"neutral";}
 export function TaskCard({task,onOpen}:{task:Task;onOpen:(id:string)=>void}){
   return <Button data-task-id={task.id} className="task-card" onClick={()=>onOpen(task.id)}><span className="task-kicker"><span className="task-status" data-tone={taskTone(task)}>{statusLabel(task.status)}</span>{task.repo&&<small className="task-repo"><Icon name="repo" size={12}/>{task.repo}</small>}</span><h3>{task.title}</h3>{task.activity&&<p>{task.activity}</p>}</Button>;
 }

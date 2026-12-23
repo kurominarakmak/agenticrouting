@@ -28,11 +28,11 @@ export function Sidebar({drawer,closeRef,onClose,page,navigate,onNew,attention,o
 export function Topbar({toggleRef,drawer,toggle,page,conversationTitle,worker,showActivity,onActivity,onSearch,unread,onInbox}:{toggleRef:RefObject<HTMLButtonElement>;drawer:boolean;toggle:()=>void;page:Page;conversationTitle?:string;worker:boolean|undefined;showActivity:boolean;onActivity:()=>void;onSearch:()=>void;unread:number|undefined;onInbox:()=>void}){
   return <header className="topbar">
     <Button ref={toggleRef} aria-label="Toggle sidebar" aria-controls="workspace-sidebar" aria-expanded={drawer} onClick={toggle}><Icon name="panel" size={18}/></Button>
-    <div className="crumb"><Icon name={pageIcon[page]}/><strong>{page==="Models / Harnesses"?"Models":page}</strong>{page==="Chat"&&conversationTitle&&<><i>/</i><span title={conversationTitle}>{conversationTitle}</span></>}</div>
+    <div className="crumb" data-thread={page==="Chat"&&!!conversationTitle}><Icon name={pageIcon[page]}/><strong>{page==="Models / Harnesses"?"Models":page}</strong>{page==="Chat"&&conversationTitle&&<><i>/</i><span title={conversationTitle}>{conversationTitle}</span></>}</div>
     <span className="health" data-online={worker===true} title={worker===undefined?"Checking worker":worker?"Home worker online":"Worker offline"}>
       <span className="health-label">{worker===undefined?"Checking worker…":worker?"Home worker online":"Worker offline"}</span>
       <span className="health-short" aria-hidden="true">{worker===undefined?"Checking":worker?"Online":"Offline"}</span></span>
-    <Button className="search-launch" onClick={onSearch} aria-label="Search workspace" title="Search workspace (⌘/Ctrl K)"><Icon name="search"/><span>Search</span><kbd>⌘ K</kbd></Button>
+    <Button className="search-launch" onClick={onSearch} aria-label="Search workspace" title="Search workspace (⌘/Ctrl K)"><Icon name="search"/><span>Search</span><kbd aria-hidden="true">⌘ K</kbd></Button>
     {page==="Chat"&&<Button className="agent-activity-toggle" title="Show or hide agent activity" aria-expanded={showActivity} aria-controls="agent-activity" onClick={onActivity}><Icon name="pulse"/><span>Agents</span></Button>}
     <Button className="notifications-button" onClick={onInbox} aria-label="Notifications" title={unread===undefined?"Loading notifications":unread?`${unread} unread notifications`:"No unread notifications"}><Icon name="bell" size={17}/>{!!unread&&<span className="bell-dot" aria-hidden="true"/>}</Button>
   </header>;

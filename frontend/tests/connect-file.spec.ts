@@ -47,7 +47,12 @@ for (const width of [320, 390, 1440]) {
         );
         await expect(submit).toBeEnabled();
         await chooser.setInputFiles(file(name, buffer));
-        await expect(entry).toHaveValue("", { timeout: 1800 });
+        // Compare only length: even failing fixture diagnostics must not reveal a token.
+        await expect
+          .poll(async () => (await entry.inputValue()).length, {
+            timeout: 1800,
+          })
+          .toBe(0);
         await expect(submit).toBeDisabled();
         await expect(dialog.getByRole("status")).toContainText(
           /state\/token.*paste|paste.*state\/token/i,

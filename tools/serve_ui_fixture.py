@@ -79,6 +79,28 @@ def main():
                 app.message(db, conv, "user", title, task)
                 if i == 0:
                     app.message(db, conv, "assistant", "Clarification needed.", task)
+        # Negative branches must come from the real worker, not synthetic active/failed rows.
+        # Restore both files before the ordinary worker serves any user-driven fixture tests.
+        verifier = fixture.verify.read_bytes()
+        mode = fixture.root / "mode"
+        assert not mode.exists()
+        try:
+            fixture.verify.write_text("raise AssertionError('Fixture acceptance marker: the greeting check failed.')\n")
+            failed = app.submit("Implement an isolated greeting with a failed acceptance check", repo="studio",
+                workflow="single", override="codex-chatgpt|fixture-native-model")
+            app.worker(once=True)
+            row = next(t for t in app.snapshot()["tasks"] if t["id"] == failed["task_id"])
+            receipt = fixture.state / "artifacts" / row["id"] / f"receipt-{row['revision']}.json"
+            assert row["status"] == "failed" and json.loads(receipt.read_text())["exit_code"] != 0
+            mode.write_text("fail")
+            stopped = app.submit("Implement a greeting in an interrupted local worker", repo="studio",
+                workflow="single", override="codex-chatgpt|fixture-native-model")
+            app.worker(once=True)
+            row = next(t for t in app.snapshot()["tasks"] if t["id"] == stopped["task_id"])
+            assert row["status"] == "failed" and not any(p.endswith(f"/receipt-{row['revision']}.json") for p in row["artifacts"])
+        finally:
+            fixture.verify.write_bytes(verifier)
+            mode.unlink(missing_ok=True)
         fixture.start_worker(once=False)
         target = {"schema": "syntropic-disposable-ui-v1", "url": f"http://127.0.0.1:{fixture.server.server_port}/ui/",
                   "tokenFile": str(fixture.state / "token")}

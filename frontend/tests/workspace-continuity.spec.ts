@@ -129,7 +129,7 @@ test("changed server settings never silently erase or overwrite an operator's un
       .click();
     await expect(total).toHaveValue(String(policy.native_call_budget));
     await expect(
-      page.getByRole("spinbutton", { name: "Wall clock seconds", exact: true }),
+      page.getByRole("spinbutton", { name: "Task wall clock seconds", exact: true }),
     ).toHaveValue(String(changedWall));
     expect(writes).toEqual([]);
   } finally {

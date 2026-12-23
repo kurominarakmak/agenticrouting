@@ -1469,6 +1469,9 @@ class Handler(BaseHTTPRequestHandler):
                     for event in page['events']:
                         self.wfile.write(('id: '+str(event['cursor'])+'\ndata: '+json.dumps(event)+'\n\n').encode());cursor=event['cursor']
                     self.wfile.write(b': heartbeat\n\n');self.wfile.flush();time.sleep(.5)
+                if not getattr(self.server,'_closing',False):
+                    # Successful time-boxed exchange: distinguish it from a dropped connection.
+                    self.wfile.write(b'event: renew\ndata: {}\n\n');self.wfile.flush()
             except (BrokenPipeError,ConnectionResetError):pass
             except ValueError:self.wfile.write(b'event: reset\ndata: {}\n\n')
             return

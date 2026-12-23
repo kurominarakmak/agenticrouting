@@ -55,6 +55,7 @@ export function TaskInspector({
     } | null>(null),
     [reading, setReading] = useState(false),
     [readError, setReadError] = useState("");
+  const [runDetailsOpen, setRunDetailsOpen] = useState(false);
   const seq = useRef(0),
     artifactOutput = useRef<HTMLElement>(null);
   useEffect(
@@ -279,7 +280,10 @@ export function TaskInspector({
           ))}
         </section>
       )}
-      <details className="run-details">
+      <details
+        className="run-details"
+        onToggle={(e) => setRunDetailsOpen(e.currentTarget.open)}
+      >
         <summary>Run details</summary>
         <p>
           {task.route.runtime} · revision {task.revision} · attempts{" "}
@@ -320,7 +324,13 @@ export function TaskInspector({
           </details>
         )}
         <Json value={task.runs} label="Execution and verification receipts" />
-        <EventTimeline task={task.id} revision={task.revision} token={token} />
+        {runDetailsOpen && (
+          <EventTimeline
+            task={task.id}
+            revision={task.revision}
+            token={token}
+          />
+        )}
         {task.comments.length > 0 && (
           <details>
             <summary>Revision history</summary>

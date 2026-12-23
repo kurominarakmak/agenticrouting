@@ -31,98 +31,120 @@ export function EventTimeline({
     [error, setError] = useState(""),
     [replayed, setReplayed] = useState(false);
   useEffect(() => {
-    let active = true,
-      cursor = 0;
-    const abort = new AbortController();
+    const scope = new AbortController();
+    const { signal } = scope;
+    const query = new URLSearchParams({ task, revision: String(revision) });
+    let cursor = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     setEvents([]);
     setReplayed(false);
     setError("");
-    const accept = (event: AgentEvent) => {
-      if (
-        event.task_id !== task ||
-        event.revision !== revision ||
-        !Number.isSafeInteger(event.cursor) ||
-        event.cursor <= cursor
-      )
-        return;
-      cursor = event.cursor;
-      setEvents((old) => [...old, event].slice(-5000));
-    };
-    const follow = async () => {
+
+    // Append one React update per page/packet group, never another task, revision or cursor.
+    function append(candidates: AgentEvent[]) {
+      if (signal.aborted) return;
+      const next = candidates.filter((e) => {
+        if (
+          e.task_id !== task ||
+          e.revision !== revision ||
+          !Number.isSafeInteger(e.cursor) ||
+          e.cursor <= cursor
+        )
+          return false;
+        cursor = e.cursor;
+        return true;
+      });
+      if (next.length) setEvents((prev) => [...prev, ...next].slice(-5000));
+    }
+
+    async function follow() {
       try {
         let more = true;
-        while (active && more) {
+        while (!signal.aborted && more) {
+          query.set("after", String(cursor));
           const page = await api<Replay>(
             token,
-            `/api/events?task=${encodeURIComponent(task)}&revision=${revision}&after=${cursor}`,
+            "/api/events?" + query,
+            undefined,
+            signal,
           );
-          if (!active) return;
-          if (page.revision !== revision) throw Error("Stale task revision");
-          for (const e of page.events) accept(e);
+          if (signal.aborted) return;
+          if (page.revision !== revision)
+            throw Error(
+              "The task revision changed. Open the current task to see its events.",
+            );
+          const from = cursor;
+          append(page.events);
           more = page.has_more;
+          if (more && cursor <= from)
+            throw Error("The event cursor did not advance.");
         }
+        if (signal.aborted) return;
         setReplayed(true);
-        while (active) {
-          const response = await fetch(
-            `/api/events/stream?task=${encodeURIComponent(task)}&revision=${revision}&after=${cursor}`,
-            {
-              headers: { Authorization: `Bearer ${token}` },
-              signal: abort.signal,
-            },
-          );
+        while (!signal.aborted) {
+          query.set("after", String(cursor));
+          const response = await fetch("/api/events/stream?" + query, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal,
+          });
           if (!response.ok || !response.body)
-            throw Error("Timeline connection interrupted; replay will resume");
+            throw Error("The live stream is unavailable.");
+          // Only the explicit server marker signals a healthy planned renewal. An abrupt EOF
+          // or real fetch failure remains visible and replays forward from the last observed cursor.
+          let renewal = false,
+            pending = "";
           const reader = response.body.getReader(),
             decoder = new TextDecoder();
-          let pending = "";
           setError("");
           try {
-            while (active) {
+            while (!signal.aborted) {
               const { value, done } = await reader.read();
-              if (done)
-                throw Error(
-                  "Live connection ended; reconnecting from the last event.",
-                );
+              if (done) {
+                if (!renewal)
+                  throw Error("The live connection ended unexpectedly.");
+                break;
+              }
               pending += decoder.decode(value, { stream: true });
               let at;
+              const arrived: AgentEvent[] = [];
               while ((at = pending.indexOf("\n\n")) >= 0) {
-                const packet = pending.slice(0, at);
+                const packet = pending.slice(0, at).split("\n");
                 pending = pending.slice(at + 2);
-                if (packet.includes("event: reset"))
-                  throw Error("Task revision changed; reload state");
-                const data = packet
-                  .split("\n")
-                  .find((l) => l.startsWith("data: "));
-                if (data) accept(JSON.parse(data.slice(6)) as AgentEvent);
+                const type = packet
+                  .find((line) => line.startsWith("event:"))
+                  ?.slice(6)
+                  .trim();
+                if (type === "reset")
+                  throw Error(
+                    "The task revision changed. Open the current task to see its events.",
+                  );
+                if (type === "renew") {
+                  renewal = true;
+                  continue;
+                }
+                const data = packet.find((line) => line.startsWith("data:"));
+                if (data)
+                  arrived.push(
+                    JSON.parse(data.slice(5).trimStart()) as AgentEvent,
+                  );
               }
+              append(arrived);
             }
           } finally {
             reader.releaseLock();
           }
         }
-      } catch (e) {
-        if (active) setError(String(e));
+      } catch (cause) {
+        if (signal.aborted) return;
+        const detail = cause instanceof Error ? cause.message : "";
+        setError("Reconnecting to recorded events. " + detail);
+        retry = setTimeout(follow, 1500);
       }
-    };
-    let retry: ReturnType<typeof setInterval> | undefined;
-    let running = false;
-    const run = async () => {
-      if (running) return;
-      running = true;
-      try {
-        await follow();
-      } finally {
-        running = false;
-      }
-    };
-    void run();
-    retry = setInterval(() => {
-      void run();
-    }, 1500);
+    }
+    void follow();
     return () => {
-      active = false;
-      abort.abort();
-      if (retry) clearInterval(retry);
+      scope.abort();
+      clearTimeout(retry);
     };
   }, [task, revision, token]);
   return (

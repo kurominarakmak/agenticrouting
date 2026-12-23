@@ -220,8 +220,10 @@ export async function api<T>(
   token: string,
   path: string,
   data?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch(path, {
+    signal,
     method: data === undefined ? "GET" : "POST",
     headers: {
       Authorization: `Bearer ${token}`,

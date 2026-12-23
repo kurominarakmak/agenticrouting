@@ -1770,3 +1770,59 @@ pre {
     min-height: 44px;
   }
 }
+
+/* Screen cutouts apply to the shell, fixed rail and top-layer dialogs independently. */
+:root {
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+}
+.shell {
+  box-sizing: border-box;
+  padding: var(--safe-t) var(--safe-r) 0 var(--safe-l);
+}
+.quick-nav,
+.config-nav {
+  margin: 0;
+}
+dialog {
+  max-width: calc(100vw - var(--safe-l) - var(--safe-r) - 4px);
+}
+.picker-sheet {
+  box-sizing: border-box;
+  inset: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+  width: min(440px, calc(100vw - var(--safe-l) - var(--safe-r) - 16px));
+  max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 16px);
+  margin: auto auto 8px;
+}
+@media (max-width: 959px) {
+  .sidebar-open > aside {
+    inset: var(--safe-t) auto var(--safe-b) var(--safe-l);
+    width: min(280px, calc(100vw - var(--safe-l) - var(--safe-r) - 36px));
+  }
+}
+@media (min-width: 768px) {
+  .shell {
+    padding-block-end: var(--safe-b);
+  }
+  .task-dialog {
+    inset: var(--safe-t) var(--safe-r) var(--safe-b) auto;
+    height: calc(100dvh - var(--safe-t) - var(--safe-b));
+    max-height: calc(100dvh - var(--safe-t) - var(--safe-b));
+  }
+}
+@media (max-width: 767px) {
+  .task-dialog {
+    inset: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+    height: calc(100dvh - var(--safe-t) - var(--safe-b));
+    max-height: calc(100dvh - var(--safe-t) - var(--safe-b));
+    width: calc(100vw - var(--safe-l) - var(--safe-r));
+    max-width: none;
+    padding-bottom: 20px;
+  }
+  .command-dialog {
+    margin-top: max(16px, var(--safe-t));
+    max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 24px);
+  }
+}

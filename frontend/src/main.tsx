@@ -12,6 +12,7 @@ import {
 import { QuickNav } from "./components/QuickNav";
 import { RequestContext } from "./components/RequestContext";
 import { observeInbox } from "./notifications";
+import { useBrowserNotifications } from "./browserNotifications";
 import { ComposerPicker } from "./components/ComposerPicker";
 
 import { useAppearance } from "./components/Appearance";
@@ -107,6 +108,7 @@ function App({
     [olderConversations, setOlderConversations] = useState<
       Snapshot["conversations"]
     >([]);
+  const browserAlerts = useBrowserNotifications(!!token);
   const viewScope = useRef({ token, conversation, selected, page });
   viewScope.current = { token, conversation, selected, page };
   const sameRequest = (owner: typeof viewScope.current) => {
@@ -212,8 +214,7 @@ function App({
           lastNotification.current,
           data.notifications,
           data.settings.notifications &&
-            "Notification" in window &&
-            Notification.permission === "granted",
+            browserAlerts.current.current === "granted",
           (item) => {
             new Notification("Syntropic", {
               body: item.text,
@@ -921,6 +922,7 @@ function App({
             )}
             {page === "Settings" && (
               <SettingsView
+                browserAlerts={browserAlerts}
                 entry={settingsEntry}
                 snapshot={s}
                 theme={theme}

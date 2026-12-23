@@ -5,6 +5,7 @@ import { PageHeading, Panel } from "../components/System";
 import { Button } from "../vendor/Button";
 import { Json } from "../renderers";
 import { AgentSettings } from "../AgentSettings";
+import type { useBrowserNotifications } from "../browserNotifications";
 
 export type ConfigurationSection =
   "providers" | "roles" | "limits" | "delivery";
@@ -15,6 +16,7 @@ const configSections: Record<ConfigurationSection, string> = {
   delivery: "Repository delivery",
 };
 type Props = {
+  browserAlerts: ReturnType<typeof useBrowserNotifications>;
   entry: ConfigurationSection | null;
   snapshot: Snapshot | null;
   theme: { mode: Appearance; change: (m: Appearance) => void };
@@ -31,10 +33,8 @@ const routingModes = [
   "glm-coding-plan",
   "dsh-local",
 ];
-function permission() {
-  return "Notification" in window ? Notification.permission : "unavailable";
-}
 export function SettingsView({
+  browserAlerts,
   entry,
   snapshot: s,
   theme,
@@ -43,8 +43,8 @@ export function SettingsView({
   runtimeName,
   action,
 }: Props) {
-  const [browser, setBrowser] = useState(permission),
-    [saving, setSaving] = useState(false),
+  const browser = browserAlerts.status;
+  const [saving, setSaving] = useState(false),
     [alertStatus, setAlertStatus] = useState("");
   const editor = useRef<HTMLDetailsElement>(null);
   function openEditor(section: ConfigurationSection) {
@@ -66,11 +66,6 @@ export function SettingsView({
     if (entry && ready) openEditor(entry);
   }, [entry, ready]);
   const lock = useRef(false);
-  useEffect(() => {
-    const onFocus = () => setBrowser(permission());
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
   const enabled = !!s?.settings.notifications;
   async function toggle(deviceOnly = false) {
     if (
@@ -88,11 +83,7 @@ export function SettingsView({
           setAlertStatus("Workspace browser alerts disabled.");
         return;
       }
-      const answer =
-        Notification.permission === "granted"
-          ? "granted"
-          : await Notification.requestPermission();
-      setBrowser(answer);
+      const answer = await browserAlerts.request();
       if (answer !== "granted") {
         setAlertStatus(
           answer === "denied"

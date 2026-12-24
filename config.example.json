@@ -2,6 +2,8 @@
   "hermes_source": "~/.hermes/hermes-agent",
   "hermes_commit": "9adc6071904dba099b667700f3ec177b3fb95eca",
   "local_model": null,
+  "fix_embedding_model": null,
+  "adaptive_routing": false,
   "codex": "codex",
   "codex_model": null,
   "timeout": 300,

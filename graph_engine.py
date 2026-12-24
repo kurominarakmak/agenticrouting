@@ -1,5 +1,6 @@
 """Durable graph control flow for a single task revision."""
 from typing import TypedDict, Any
+import time
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
@@ -79,3 +80,22 @@ def run(database, task_id, revision, handlers, initial, fence, emit, stage, *, a
         if any(t.interrupts for t in saved.tasks):
             return saved.values
         return None
+
+def prune_checkpoints(app, retain_days):
+    if not 1 <= retain_days <= 3650:
+        raise ValueError('Checkpoint retention must be 1–3650 days')
+    database = app.STATE / 'langgraph.sqlite'
+    if not database.is_file():
+        return 0
+    with app.gate(), app.db() as conn:
+        cutoff = time.time() - retain_days * 86400
+        old_tasks = {row['id'] for row in conn.execute(
+            """SELECT t.id FROM tasks t JOIN paw_jobs j ON j.task_id=t.id
+               WHERE t.status IN ('done','archived') AND t.completed_at < ?""", (cutoff,))}
+        with SqliteSaver.from_conn_string(str(database)) as saver:
+            saver.setup()
+            threads = [row[0] for row in saver.conn.execute('SELECT DISTINCT thread_id FROM checkpoints')
+                       if row[0].rsplit(':', 1)[0] in old_tasks]
+            for thread in threads:
+                saver.delete_thread(thread)
+    return len(threads)

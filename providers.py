@@ -278,7 +278,7 @@ def complete(provider_id, model, messages, schema=None, *, role="assistant", tas
     declared_efforts=spec.get("reasoning_efforts_by_model",{}).get(model,[])
     if effort and effort not in declared_efforts:raise ValueError("Reasoning effort is not declared for this provider model")
     limit = spec.get("max_output_tokens", 1200)
-    control.reserve_provider_call(provider_id, model, role, task_id, limit,
+    call_id = control.reserve_provider_call(provider_id, model, role, task_id, limit,
                                   spec.get("budget_calls") if spec.get("remote") else None,
                                   spec.get("task_call_limit", 8))
     secret = _provider_secret(spec)
@@ -344,6 +344,32 @@ def complete(provider_id, model, messages, schema=None, *, role="assistant", tas
     text=visible_text(text)
     if on_delta:
         on_delta(text)
-    control.finish_provider_call(provider_id, model, role, task_id, usage)
+    control.finish_provider_call(call_id, usage)
     return {"text": text, "usage": usage, "elapsed_seconds": round(time.monotonic() - started, 3),
             "provider": provider_id, "model": model, "role": role}
+
+
+def verify_model(provider_id, model):
+    """An owner-triggered protocol round-trip with a synthetic prompt."""
+    import control
+
+    if not isinstance(provider_id, str) or not isinstance(model, str):
+        raise ValueError('Choose a configured provider and exact model')
+    spec = registry().get(provider_id, {})
+    if model not in spec.get('models', []):
+        raise ValueError('Choose an exact configured model before testing inference')
+    started = time.monotonic()
+    try:
+        result = complete(provider_id, model, [
+            {'role': 'user', 'content': 'Reply with the single word READY.'},
+        ], role='connection-test', share_context=bool(spec.get('share_context')),
+            deadline=started + 45)
+    except (ValueError, OSError, TimeoutError):
+        control.record_capability(provider_id, model, 'adapter-inference', False,
+                                  {'input': 'synthetic'}, {'seconds': time.monotonic() - started})
+        raise ValueError('Inference test failed. Check endpoint, model, consent, and request budget.') from None
+    seconds = round(time.monotonic() - started, 3)
+    control.record_capability(provider_id, model, 'adapter-inference', True,
+                              {'input': 'synthetic'}, {'seconds': seconds})
+    return {'provider': provider_id, 'model': model, 'elapsed_seconds': seconds,
+            'usage': result['usage'], 'inference_verified': True}

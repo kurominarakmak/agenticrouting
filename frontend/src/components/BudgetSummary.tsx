@@ -14,6 +14,12 @@ export function BudgetSummary({ runtimes }: Props) {
       title="Workspace execution budget"
       description="Owner-configured native calls, not subscription quota."
     >
+      {budget?.limit === 0 && (
+        <p role="status">
+          Native calls are off. Set a positive <code>native_call_budget</code>{" "}
+          in the service configuration and restart.
+        </p>
+      )}
       {budget ? (
         <dl className="budget-metrics">
           {(

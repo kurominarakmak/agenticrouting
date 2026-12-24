@@ -152,13 +152,14 @@ def reserve_native(runtime='codex-chatgpt',model=None,reasoning_effort=None,task
  model=model or (A.CONFIG.get('codex_model') if runtime=='codex-chatgpt' else (A.CONFIG.get('glm',{}).get('model') if runtime=='glm-coding-plan' else A.CONFIG.get('claude_model')))
  if runtime not in ['codex-chatgpt','claude-subscription','glm-coding-plan']:raise ValueError('Unsupported native execution backend')
  if not isinstance(model,str) or not model or len(model)>200:raise ValueError('Native execution requires an explicit configured model ID')
+ import services
  if runtime=='codex-chatgpt':
   reasoning_effort=reasoning_effort or A.CONFIG.get('codex_reasoning_effort')
   if not isinstance(reasoning_effort,str) or not 1<=len(reasoning_effort)<=32:raise ValueError('Native Codex requires an explicit configured reasoning effort')
-  declared=A.CONFIG.get('codex_reasoning_efforts_by_model',{}).get(model)
+  declared=services.native_efforts(runtime).get(model)
   if declared is not None and reasoning_effort not in declared:raise ValueError('Reasoning effort is not declared for the configured model')
- elif reasoning_effort is not None:raise ValueError('Reasoning effort is not configured as supported for this native harness')
- import services
+ elif reasoning_effort is not None and (not isinstance(reasoning_effort,str) or reasoning_effort not in services.native_efforts(runtime).get(model,[])):
+  raise ValueError('Reasoning effort is not configured as supported for this native harness')
  orchestration=services.orchestration_settings();policy=orchestration['policy']
  if runtime in orchestration.get('excluded_providers',[]):raise ValueError('Native harness is excluded by owner policy')
  configured=A.CONFIG.get('native_call_budget')
@@ -179,7 +180,8 @@ def reserve_native(runtime='codex-chatgpt',model=None,reasoning_effort=None,task
    if native_used>=min(native_task,ceiling):raise ValueError('Per-task native call budget exhausted')
    if provider_used>=min(per_task,native_task,ceiling):raise ValueError('Native per-provider per-task call budget exhausted')
   c.execute('INSERT INTO paw_native_calls(created,model,reasoning_effort) VALUES(?,?,?)',(time.time(),model,reasoning_effort))
-  c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id) VALUES(?,?,?,?,?)',(time.time(),runtime,model,role,task_id));c.commit()
+  call=c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id) VALUES(?,?,?,?,?)',(time.time(),runtime,model,role,task_id));c.commit()
+  return call.lastrowid
 
 def reserve_provider_call(provider,model,role,task_id,max_output_tokens,budget_calls,task_call_limit):
  if type(max_output_tokens) is not int or not 1<=max_output_tokens<=8192:raise ValueError('Invalid provider output-token limit')
@@ -198,13 +200,29 @@ def reserve_provider_call(provider,model,role,task_id,max_output_tokens,budget_c
    raise ValueError('Configured provider request budget exhausted; no fallback was attempted')
   if task_id is not None and c.execute('SELECT COUNT(*) FROM paw_provider_calls WHERE task_id=? AND provider=?',(task_id,provider)).fetchone()[0]>=task_call_limit:
    raise ValueError('Configured provider per-task request budget exhausted')
-  c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id) VALUES(?,?,?,?,?)',(time.time(),provider,model,role,task_id));c.commit()
+  call=c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id) VALUES(?,?,?,?,?)',(time.time(),provider,model,role,task_id));c.commit()
+  return call.lastrowid
 
-def finish_provider_call(provider,model,role,task_id,usage):
+def finish_provider_call(call_id,usage):
  def count(value):return value if type(value) is int and 0<=value<2**31 else None
  with A.db() as c:
-  row=c.execute('SELECT id FROM paw_provider_calls WHERE provider=? AND model=? AND role=? AND task_id IS ? AND finished IS NULL ORDER BY id DESC LIMIT 1',(provider,model,role,task_id)).fetchone()
-  if row:c.execute('UPDATE paw_provider_calls SET input_tokens=?,output_tokens=?,finished=? WHERE id=?',(count(usage.get('input_tokens')),count(usage.get('output_tokens')),time.time(),row['id']))
+  c.execute('UPDATE paw_provider_calls SET input_tokens=?,output_tokens=?,finished=? WHERE id=? AND finished IS NULL',
+            (count(usage.get('input_tokens')),count(usage.get('output_tokens')),time.time(),call_id))
+
+
+def native_usage(lines):
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event,dict) or event.get('type') not in ('turn.completed','result'):
+            continue
+        usage = event.get('usage')
+        if isinstance(usage,dict):
+            return usage
+    return {}
+
 
 def public_log(path):
     output=[]

@@ -137,10 +137,11 @@ def _normalized_settings(data, conn):
                     if backend=='native' and spec.get('runtime') not in ['codex-chatgpt','claude-subscription','glm-coding-plan']:raise ValueError('Manual native roles need a supported coding harness')
                 if spec.get('reasoning_effort'):
                     if backend=='native':
-                        if spec.get('runtime')!='codex-chatgpt':raise ValueError('This native harness has no declared reasoning-effort control')
-                        exact_model=spec.get('model') or A.CONFIG.get('codex_model')
-                        supported=A.CONFIG.get('codex_reasoning_efforts_by_model',{}).get(exact_model,[])
-                        if supported and spec['reasoning_effort'] not in supported:raise ValueError('Reasoning effort is not supported for the selected native model')
+                        runtime = spec.get('runtime')
+                        exact_model = spec.get('model') or A.CONFIG.get('codex_model' if runtime == 'codex-chatgpt' else 'claude_model')
+                        supported = native_efforts(runtime).get(exact_model)
+                        if (runtime != 'codex-chatgpt' or supported is not None) and spec['reasoning_effort'] not in (supported or []):
+                            raise ValueError('Reasoning effort is not supported for the selected native model')
                     elif backend=='api':
                         p=normalized['providers'].get(spec.get('provider'),{});supported=p.get('reasoning_efforts_by_model',{}).get(spec.get('model'),[])
                         if spec['reasoning_effort'] not in supported:raise ValueError('Reasoning effort must be declared for the selected provider model')
@@ -149,7 +150,7 @@ def _normalized_settings(data, conn):
         if 'policy' in value:
             policy=value['policy']
             if not isinstance(policy,dict) or set(policy)-{'max_iterations','max_concurrency','max_provider_calls_per_task','max_native_calls_per_task','native_call_budget','max_wall_seconds'}:raise ValueError('Unsupported policy fields')
-            bounds={'max_iterations':(1,3),'max_concurrency':(1,2),'max_provider_calls_per_task':(1,30),'max_native_calls_per_task':(1,30),'native_call_budget':(0,100),'max_wall_seconds':(15,3600)}
+            bounds={'max_iterations':(1,3),'max_concurrency':(1,8),'max_provider_calls_per_task':(1,30),'max_native_calls_per_task':(1,30),'native_call_budget':(0,100),'max_wall_seconds':(15,3600)}
             for key,(low,high) in bounds.items():
                 if key in policy and (type(policy[key]) is not int or not low<=policy[key]<=high):raise ValueError('Invalid bounded policy value for '+key)
             normalized['policy'].update(policy)
@@ -284,7 +285,7 @@ def _discover_unlocked(force=False):
     except (ValueError,OSError,subprocess.SubprocessError):pass
     supported=bool(ca.get('loggedIn') and ca.get('apiProvider')=='firstParty' and ca.get('authMethod') in ['oauth_token','claude.ai'])
     claude_configured=bool(A.CONFIG.get('claude_model'))
-    rows.append({'id':'claude-subscription','name':'Claude Code','harness':'claude','available':supported and claude_configured,
+    rows.append({'id':'claude-subscription','name':'Claude Code','harness':'claude','available':supported and claude_configured and budget['remaining']>0,
                  'installed':bool(claude),'authentication':'first-party OAuth; plan allowance unknown' if supported else 'Isolated CLI profile has no usable subscription login; authenticate through the official Claude flow without importing tokens',
                  'reasoning_efforts_by_model':native_efforts('claude-subscription'),
                  'fast_models':native_fast_models('claude-subscription'),'auto_compact_tokens':A.AUTO_COMPACT_TOKENS,
@@ -384,6 +385,19 @@ def select_runtime(dimension, override=None):
     priority=orchestration.get('provider_priority') or A.CONFIG.get('enabled_harnesses',[])
     priority=[x for x in priority if x not in excluded]
     valid.sort(key=lambda r:priority.index(r['id']) if r['id'] in priority else len(priority))
+    if policy == 'auto' and dimension.get('task_kind') == 'coding' and A.CONFIG.get('adaptive_routing') is True:
+        samples = [(item, control.capability(item['id'], item.get('default_model'), 'coding-acceptance')) for item in valid]
+        if len(samples) > 1 and all(evidence['sample_size'] >= 3 for _, evidence in samples):
+            # Keep owner priority on ties and use a conservative bound for small samples.
+            import math
+            def score(pair):
+                evidence = pair[1]
+                count = evidence['sample_size']
+                rate = (count - evidence['failures']) / count
+                return (rate + 2 / count - 2 * math.sqrt((rate * (1 - rate) + 1 / count) / count)) / (1 + 4 / count)
+            picked, evidence = max(samples, key=score)
+            return dimension | {'runtime':picked['id'],'quota':'unknown','routing_evidence':evidence,
+                                'selection_reason':'Selected using recent independent coding verification outcomes for each exact model.'}
     return dimension|{'runtime':valid[0]['id'],'quota':'unknown','selection_reason':'Matched required capabilities '+', '.join(sorted(required))+'; subscription login observed; outcome sample sizes retained; no quota visibility or claim of optimality.'}
 
 

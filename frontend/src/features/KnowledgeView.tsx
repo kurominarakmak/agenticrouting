@@ -12,12 +12,14 @@ import { Button } from "../vendor/Button";
 import { Json } from "../renderers";
 import { ToolConnection } from "./ToolConnection";
 import { Memory } from "./Memory";
+import { WorkspaceResearch, FixProposals } from "./WorkspaceResearch";
 type Match = { id: string; path: string; ordinal: number; text: string };
 import { FixEvidence, type SavedFix } from "../components/FixEvidence";
 const sections = {
   files: "Indexed files",
   fixes: "Saved fixes",
   notes: "Workspace notes",
+  research: "Goals and experiments",
 } as const;
 type Section = keyof typeof sections;
 
@@ -299,6 +301,14 @@ export function KnowledgeView({
           </ResourceBoundary>
         </section>
       )}
+      {k.section === "research" && (
+        <WorkspaceResearch
+          token={token}
+          repositories={s?.resources.repositories ?? []}
+          open={open}
+        />
+      )}
+      {k.section === "fixes" && <FixProposals token={token} open={open} />}
       {k.section === "notes" && (
         <>
           <Memory save={(data) => action("/api/memory", data)} />

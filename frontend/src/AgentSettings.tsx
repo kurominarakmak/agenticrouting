@@ -373,7 +373,7 @@ export function AgentSettings({
                             placeholder="Use harness configured model"
                           />
                         </label>
-                        {spec.runtime === "codex-chatgpt" && (
+                        {(spec.runtime === "codex-chatgpt" || spec.runtime === "claude-subscription") && (
                           <label>
                             Reasoning effort{" "}
                             <input
@@ -411,7 +411,7 @@ export function AgentSettings({
           {(
             [
               ["max_iterations", "Worker / review iterations", 1, 3],
-              ["max_concurrency", "Independent tasks at once", 1, 2],
+              ["max_concurrency", "Independent tasks at once", 1, 8],
               ["max_provider_calls_per_task", "Provider calls per task", 1, 30],
               ["max_native_calls_per_task", "Native calls per task", 1, 30],
               ["native_call_budget", "Native calls total", 0, 100],

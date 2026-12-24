@@ -958,6 +958,7 @@ function App({
             {page === "Models / Harnesses" && (
               <ModelsView
                 snapshot={s}
+                token={token}
                 discover={refreshInventory}
                 settings={() => openConfiguration("providers")}
               />

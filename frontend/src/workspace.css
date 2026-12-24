@@ -1990,3 +1990,24 @@ dialog {
 .model-efforts-editor small {
   line-height: 1.4;
 }
+
+/* Short entrance motion keeps the workspace anchored during updates. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-message,
+  .inspector-heading { animation: workspace-arrive 160ms ease-out both; }
+  .model-panel,
+  .project-panel { animation: workspace-arrive 130ms ease-out both; transform-origin: bottom center; }
+  .workspace-shell button,
+  .task-card { transition: background-color 140ms ease, border-color 140ms ease; }
+}
+
+@keyframes workspace-arrive {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.research-form { max-width: 680px; }
+.research-form fieldset { display: grid; gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.research-form .research-sharing { display: flex; align-items: center; gap: 8px; }
+.research-form label { display: grid; gap: 4px; }
+.research-form textarea { min-height: 72px; }

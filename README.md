@@ -26,7 +26,7 @@ For foreground diagnostics, stop the services and run the installed `app.py serv
 
 ## What works
 
-- Unified chat with persisted conversations, streamed local responses, source cards, actual task cards and independent verification receipts. No manual question/job selector.
+- Unified chat with persisted conversations, streamed local responses, source cards, actual task cards and independent verification receipts. Use Ask for a direct answer and Run task for repository work with verification and review.
 - Local deterministic answers or Ollama/LM Studio inference; demanding questions can use a supported subscription inline without becoming a task.
 - Five board columns: **To Do → In Progress → In Review → Blocked → Done**. Internal statuses include planning, running, verifying, awaiting approval, paused, failed, cancelled and dependency waits. Failed/cancelled history remains filterable.
 - Sidebar active tasks above recent conversations. Chat, board and inspector all read the same persisted records. No invented percentages or quota values.
@@ -100,7 +100,7 @@ For a local OpenAI-compatible endpoint, add a provider to `config.json` or **Set
 
 For remote providers, use the documented HTTPS endpoint, set `remote`, `share_context`, and (for metered services) `consent` explicitly, and configure finite `budget_calls`, `task_call_limit`, and `max_output_tokens`. Put the credential in an owner-only JSON file under `state/secrets/` with mode `0600`; reference a key as `provider.json#API_KEY`. Do not put a key in settings, a URL, a task prompt, or source control. The app refuses redirects and reports only provider status codes on HTTP errors. Configuring an endpoint or secret reference does not prove service access or billing entitlement.
 
-`max_provider_calls_per_task`, `max_native_calls_per_task`, `native_call_budget`, `max_iterations`, `max_wall_seconds`, and `max_concurrency` are separate owner limits. Independent task concurrency is one by default and can be raised to two; tasks sharing a dependency remain sequential. Native/API selection does not override the repository allowlist, worktree sandbox, verifier, Reviewer, or owner gates. Supervisor permissions are proposals, not grants.
+`max_provider_calls_per_task`, `max_native_calls_per_task`, `native_call_budget`, `max_iterations`, `max_wall_seconds`, and `max_concurrency` are separate owner limits. Independent task concurrency is one by default and can be raised to eight on one host. Tasks wait for their declared dependencies, and the pool refills free slots while other tasks run. An allowlisted repository can set `max_parallel` to cap its share of those slots. Native/API selection does not override the repository allowlist, worktree sandbox, verifier, Reviewer, or owner gates. Supervisor permissions are proposals, not grants.
 
 In Chat, use **Run task → Add projects** to queue work in several allowlisted repositories. Open **Configure** for a project to set its upstream repository or add agent instructions. The downstream task starts when the upstream patch passes its own checks and reaches review. A downstream acceptance command can use `SYNTROPIC_UPSTREAM_WORKTREE` to test the verified upstream checkout. Each patch still requires its own review and delivery approvals.
 
@@ -149,7 +149,19 @@ If Serve is enabled for the tailnet, this command creates a private Tailscale HT
 
 Run `python3 -m unittest discover -s tests -v`. See [verification](docs/current-verification.md) and [system boundaries](docs/current-architecture.md).
 
-Tasks are serial within one installed state to conserve local memory and prevent conflicting workers. Concurrent chat submissions are supported. A hard-crash child launch gate records process identity before execution; recovery terminates recorded processes and pauses interrupted work for inspection, without replaying external side effects. Coding sandboxes restrict writes, but Codex may still read host-user-accessible files: use trusted repositories. Artifact/test fingerprints detect worktree changes after verification. No merge, publication, trade, transfer or arbitrary external write executor is enabled.
+Tasks run serially by default within an installed state. Set max_concurrency for the local worker pool. Concurrent chat submissions are supported. A hard-crash child launch gate records process identity before execution; recovery terminates recorded processes and pauses interrupted work for inspection, without replaying external side effects. Coding sandboxes restrict writes, but Codex may still read host-user-accessible files: use trusted repositories. Artifact/test fingerprints detect worktree changes after verification. No merge, publication, trade, transfer or arbitrary external write executor is enabled.
+
+## Goals, experiments, and measured routing
+
+In **Knowledge → Goals and experiments**, save project goals or record hypotheses, baselines, metrics, acceptance criteria, results, and linked task evidence. A goal can be shared explicitly with the project’s agents and providers. **Saved fixes** also surfaces lesson proposals from completed, verified patches. Review the source and enter the actual cause before saving the lesson.
+
+Agent Team can run a manually configured read-only Researcher alongside the Planner before the Worker edits. The Worker, independent verifier, Reviewer, and owner gate still run in order. API-backed roles can use operator-authorized inference endpoints on other machines or GPUs. For independent Single Agent tasks, a repository can set `remote_worker` with the enrolled Syntropic HTTPS `origin`, remote allowlisted `repo` and an owner-only `token_file` under the central service’s `state/secrets/`. Enroll only trusted service hosts. The remote checkout must match the central task’s Git base and offer its requested model. The remote worker stops at patch review, and the central service checks the matching receipt and digest, applies the patch to its own isolated worktree and runs its own verifier before local review. A lost dispatch acknowledgment is held for inspection. Dependent repositories and Agent Team edits use the local worktree path. This is separate from remote inference and does not require shared SQLite storage.
+
+Set `fix_embedding_model` to an installed local Ollama embedding model to add semantic matches to scoped lexical recall. Only loopback receives these embeddings, and approved frontier-sharing scope still applies to recalled lessons. With `adaptive_routing` enabled, automatic subscription routing can compare recent independent acceptance outcomes for candidates with at least three exact-model samples each.
+
+Run `python3 app.py prune-checkpoints --retain-days 30 --config /path/to/config.json --state /path/to/state` while the worker is stopped to remove old completed checkpoint threads. Test evidence and active review checkpoints remain available.
+
+Run `python3 benchmarks/workflow_compare.py --config config.json --directory /new/comparison --model gpt-6-luna --effort medium` for a matched comparison. Each arm creates a disposable repo, runs the same acceptance command, records elapsed time and provider usage, and stops at patch review. Use repeated pairs and varied fixtures before drawing conclusions.
 
 ## React frontend preview
 

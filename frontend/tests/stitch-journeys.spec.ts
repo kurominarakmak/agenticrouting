@@ -274,3 +274,42 @@ test("saved fix keeps its source repository and saved revision distinct from its
     page.getByRole("dialog", { name: "Task inspector" }),
   ).toContainText(task.title);
 });
+
+for (const width of [390, 1440]) {
+  test(`a matched experiment persists its baseline and metrics at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await visit(page, "Knowledge");
+    await page
+      .getByRole("button", { name: "Goals and experiments", exact: true })
+      .click();
+    const panel = page.getByRole("region", { name: "Goals and experiments" });
+    const title = `Measure team reliability at ${width}px`;
+    await panel.getByLabel("Record type").selectOption("experiment");
+    await panel.getByLabel("Title", { exact: true }).fill(title);
+    await panel
+      .getByLabel("Objective")
+      .fill("Compare verified task completion.");
+    await panel.getByLabel("Hypothesis").fill("Team finds more edge cases.");
+    await panel
+      .getByLabel("Baseline")
+      .fill("Single Agent with the same worker.");
+    await panel
+      .getByLabel("Metrics")
+      .fill("Independent acceptance and elapsed time.");
+    await panel
+      .getByLabel("Acceptance criteria")
+      .fill("All acceptance cases must pass.");
+    await panel.getByRole("button", { name: "Save record" }).click();
+    await expect(panel.getByRole("button", { name: title })).toBeVisible();
+    await page.reload();
+    await page
+      .getByRole("button", { name: "Goals and experiments", exact: true })
+      .click();
+    await panel.getByRole("button", { name: title }).click();
+    await expect(panel.getByLabel("Baseline")).toHaveValue(
+      "Single Agent with the same worker.",
+    );
+  });
+}

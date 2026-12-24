@@ -57,7 +57,12 @@ export function VerifiedFixForm({
         </label>
         <label>
           Reproduction or verification check{" "}
-          <textarea name="check" required maxLength={600} />
+          <textarea
+            name="check"
+            required
+            maxLength={600}
+            defaultValue={`Configured acceptance passed on revision ${task.revision}. Add the specific cases that reproduce and verify this fix.`}
+          />
         </label>
         <label>
           Reuse in{" "}

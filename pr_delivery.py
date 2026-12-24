@@ -21,7 +21,7 @@ NO_AUTOMATIC_DELIVERY = re.compile(r"(?i)\b(?:do not|don't|never|without|no)\s+(
 def _policy(job):
     manual = {'require_commit_approval':True,'require_push_approval':True,
               'automatic_pr_after_verification':False,'require_owner_review_before_done':True}
-    if json.loads(job['route']).get('multi_project'):
+    if any(json.loads(job['route']).get(key) for key in ('multi_project', 'worker_base', 'remote_work')):
         return manual
     return manual | services.orchestration_settings().get('pr_policy',{}).get(job['repo'],{})
 
@@ -140,7 +140,7 @@ def _check_current(task_id,actor):
     if not row or not job:raise ValueError('No prepared PR patch exists for this task')
     if job['cancel'] or job['paused']:raise ValueError('Cancelled or paused tasks cannot perform repository delivery actions')
     if row['revision']!=job['revision']:raise ValueError('Prepared patch is stale for the current task revision')
-    if json.loads(job['route']).get('multi_project') and job['stage']!='done':
+    if any(json.loads(job['route']).get(key) for key in ('multi_project', 'worker_base', 'remote_work')) and job['stage']!='done':
         raise ValueError('Accept this repository’s verified patch before delivery')
     if not row['publish_allowed']:raise ValueError('PR publication was blocked by the secret scan')
     if json.loads(job['route']).get('upstream_task'):

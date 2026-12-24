@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Snapshot } from "../api";
+import { api, type Snapshot } from "../api";
 import {
   Badge,
   EmptyState,
@@ -12,10 +12,12 @@ import { Json } from "../renderers";
 import { BudgetSummary } from "../components/BudgetSummary";
 export function ModelsView({
   snapshot,
+  token,
   discover,
   settings,
 }: {
   snapshot: Snapshot | null;
+  token: string;
   discover: () => Promise<void>;
   settings: () => void;
 }) {
@@ -155,11 +157,78 @@ export function ModelsView({
                   : ""}
               </p>
               <Json value={p.models} label="Model sources" />
+              {p.enabled && (
+                <ModelProbe
+                  token={token}
+                  provider={p.id}
+                  models={
+                    snapshot?.settings.orchestration?.providers[p.id]?.models ??
+                    []
+                  }
+                />
+              )}
             </details>
           </article>
         ))}
       </Panel>
       <Json value={snapshot?.routing_history} label="Routing decisions" />
     </>
+  );
+}
+
+function ModelProbe({
+  token,
+  provider,
+  models,
+}: {
+  token: string;
+  provider: string;
+  models: string[];
+}) {
+  const [model, setModel] = useState("");
+  const [pending, setPending] = useState(false);
+  const [status, setStatus] = useState("");
+  const selected = models.includes(model) ? model : (models[0] ?? "");
+  if (!models.length) return null;
+  return (
+    <div className="models-actions">
+      <label>
+        Test model{" "}
+        <select
+          value={selected}
+          disabled={pending}
+          onChange={(event) => {
+            setModel(event.target.value);
+            setStatus("");
+          }}
+        >
+          {models.map((id) => (
+            <option key={id}>{id}</option>
+          ))}
+        </select>
+      </label>
+      <Button
+        disabled={pending}
+        onClick={async () => {
+          setPending(true);
+          setStatus("");
+          try {
+            const result = await api<{ elapsed_seconds: number }>(
+              token,
+              "/api/models/verify",
+              { provider, model: selected },
+            );
+            setStatus(`Inference verified in ${result.elapsed_seconds}s.`);
+          } catch (error) {
+            setStatus(String(error));
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        {pending ? "Testing…" : "Test inference · 1 request"}
+      </Button>
+      {status && <small role="status">{status}</small>}
+    </div>
   );
 }

@@ -17,6 +17,7 @@ import fix_memory
 import workspace_records
 import scheduler
 import remote_worker
+import harnesses
 import review_intent
 from engineering_policy import PONYTAIL_POLICY, pstack_guidance, pstack_skill
 import dataclasses
@@ -28,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -331,11 +333,14 @@ def manual_route(text, mode, selector, reasoning_effort=None, fast_mode=False):
                 raise ValueError('Choose a configured reasoning effort for the selected model')
             assignment['reasoning_effort'] = reasoning_effort
     else:
-        if runtime not in {'codex-chatgpt','claude-subscription','glm-coding-plan'} or runtime not in CONFIG.get('enabled_harnesses', []):
+        if not harnesses.enabled(CONFIG, runtime):
             raise ValueError('Choose an enabled native harness for this workflow')
         model = model or supervisor._native_model(runtime)
         if not model:
             raise ValueError('The selected harness needs an exact model')
+        spec = harnesses.registered(CONFIG).get(runtime)
+        if spec:
+            harnesses.select(spec, runtime, model, mode in ('single','team'))
         effort = supervisor._native_effort(runtime)
         if runtime == 'codex-chatgpt' and model != CONFIG.get('codex_model'):
             effort = services.codex_model_catalog().get(model, {}).get('default_reasoning_level') or effort
@@ -362,7 +367,7 @@ def manual_route(text, mode, selector, reasoning_effort=None, fast_mode=False):
             selected = supervisor._role_selection(role)
             if not selected or selected.get('backend') not in ('api','native'):
                 raise ValueError('Configure an enabled API or native '+role)
-            if selected.get('backend') == 'native' and selected.get('runtime') not in CONFIG.get('enabled_harnesses', []):
+            if selected.get('backend') == 'native' and not harnesses.enabled(CONFIG, selected.get('runtime')):
                 raise ValueError('The selected '+role+' harness is disabled')
             assignments[role] = selected
         research = settings['roles'].get('researcher', {})
@@ -370,7 +375,7 @@ def manual_route(text, mode, selector, reasoning_effort=None, fast_mode=False):
             selected = supervisor._role_selection('researcher')
             if not selected or selected['backend'] not in ('api','native'):
                 raise ValueError('Configure an API or native researcher for parallel planning')
-            if selected['backend'] == 'native' and selected['runtime'] not in CONFIG.get('enabled_harnesses', []):
+            if selected['backend'] == 'native' and not harnesses.enabled(CONFIG, selected['runtime']):
                 raise ValueError('The selected researcher harness is disabled')
             assignments['researcher'] = selected
     return {'mode':'job','workflow':mode,'runtime':runtime,'model':assignment['model'],
@@ -387,7 +392,7 @@ def ask_route(text, override, reasoning_effort, fast_mode=False):
     if DOG_QUESTION.fullmatch(text) and override in (None, 'auto') and reasoning_effort is None and not fast_mode:
         return route | {'runtime': 'deterministic'}
     runtime = (override or '').split('|', 1)[0]
-    if runtime in ('codex-chatgpt', 'claude-subscription', 'glm-coding-plan') or runtime.startswith('provider:'):
+    if runtime in harnesses.native_ids(CONFIG) or runtime.startswith('provider:'):
         picked = manual_route(text, 'answer', override, reasoning_effort, fast_mode)
         return route | {key: picked[key] for key in ('runtime', 'model', 'assignments', 'quota')}
     if reasoning_effort is not None or fast_mode:
@@ -407,6 +412,8 @@ def create_workspace_task(conn, repo, text, routing):
 
 
 def submit_projects(text, conversation, projects, routing, dependencies=None, instructions=None):
+    if routing.get('runtime') in harnesses.registered(CONFIG):
+        routing = routing | {'external_harness': True}
     repositories = CONFIG['repositories']
     if not isinstance(projects, list) or len(projects) < 2:
         raise ValueError('Select at least two allowlisted repositories')
@@ -536,6 +543,8 @@ def submit(text, conversation=None, repo='demo', task_id=None, override=None, on
             routing = None
     routing = routing or explicit_route or (manual_route(text, workflow, override) if workflow and workflow != 'auto' else
                           route(text, override, conversation=conversation, repo=repo, task_id=task_id))
+    if routing.get('runtime') in harnesses.registered(CONFIG):
+        routing = routing | {'external_harness': True}
     if worker_base is not None:
         routing = routing | {'worker_base': worker_base}
     elif not task_id and routing.get('workflow') == 'single' and CONFIG['repositories'][repo].get('remote_worker'):
@@ -636,9 +645,9 @@ def submit(text, conversation=None, repo='demo', task_id=None, override=None, on
                                       role='assistant',task_id=None,share_context=provider_remote,
                                       **({'reasoning_effort': selected['reasoning_effort']} if selected.get('reasoning_effort') else {}))['text']
             if on_delta:on_delta(answer)
-        elif routing['runtime'] in ['codex-chatgpt','claude-subscription','glm-coding-plan']:
+        elif routing['runtime'] in harnesses.native_ids(CONFIG):
             try:
-                selection = routing.get('assignments', {}).get('worker', {}) if workflow == 'ask' else {}
+                selection = routing.get('assignments', {}).get('worker', {})
                 answer = frontier_answer(prompt, runtime, model=selection['model'],
                                          reasoning_effort=selection.get('reasoning_effort'),
                                          **({'fast_mode': True} if selection.get('fast_mode') else {})) if selection else frontier_answer(prompt, runtime)
@@ -678,6 +687,11 @@ def claude_argv(writable=False,runtime='claude-subscription',model=None,effort=N
 
 
 def ensure_auth(runtime):
+    spec = harnesses.registered(CONFIG).get(runtime)
+    if spec:
+        if not harnesses.binary(spec, runtime):
+            raise ValueError('The configured harness executable is unavailable on this worker')
+        return
     if runtime=='codex-chatgpt':
         if 'Logged in using ChatGPT' not in command([CONFIG['codex'],'login','status']):
             raise ValueError('Supported ChatGPT login required; metered authentication is refused')
@@ -697,8 +711,12 @@ def frontier_answer(messages,runtime,task_id=None,model=None,reasoning_effort=No
     import tempfile
     with tempfile.TemporaryDirectory(prefix='read-only-',dir=STATE) as directory:
         output=Path(directory)/'reply.txt'
-        model=(model or CONFIG.get('codex_model')) if runtime=='codex-chatgpt' else (model or (CONFIG.get('glm',{}).get('model') if runtime=='glm-coding-plan' else CONFIG.get('claude_model')))
-        if runtime=='codex-chatgpt':
+        model = model or supervisor._native_model(runtime)
+        spec = harnesses.registered(CONFIG).get(runtime)
+        prompt = json.dumps(messages)
+        if spec:
+            argv,prompt,_ = harnesses.invocation(spec,runtime,model,Path(directory),prompt,effort=reasoning_effort)
+        elif runtime=='codex-chatgpt':
             reasoning_effort=reasoning_effort or CONFIG.get('codex_reasoning_effort')
             argv=codex_argv(Path(directory),output,model,reasoning_effort,fast_mode)
         else:
@@ -710,12 +728,13 @@ def frontier_answer(messages,runtime,task_id=None,model=None,reasoning_effort=No
         process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=clean_env()|services.provider_env(runtime),cwd=directory,text=True,start_new_session=True)
         lease=STATE/('inline-%d.json'%process.pid)
         lease.write_text(json.dumps({'pid':process.pid,'identity':process_identity(process.pid)}))
-        try:stdout,_=process.communicate(json.dumps(messages),timeout=CONFIG.get('timeout',300))
+        try:stdout,_=process.communicate(prompt,timeout=CONFIG.get('timeout',300))
         finally:
             if process.poll() is None:terminate(process)
             lease.unlink(missing_ok=True)
         control.finish_provider_call(call_id, control.native_usage(stdout.splitlines()))
         if process.returncode:raise ValueError('Subscription reasoning failed; check login, quota and model availability. No metered fallback.')
+        if spec:return output_safety.visible_text(harnesses.response(spec,runtime,stdout))
         if runtime=='codex-chatgpt':return output_safety.visible_text(output.read_text())
         data=json.loads(stdout)
         if data.get('is_error'):raise ValueError('Claude subscription turn failed')
@@ -795,11 +814,13 @@ def terminate(process):
         pass
 
 
-def run_child(argv, cwd, logfile, task_id, revision, stdin=None, runtime=None, role='worker', timeout_seconds=None, upstream_worktree=None):
+def run_child(argv, cwd, logfile, task_id, revision, stdin=None, runtime=None, role='worker', timeout_seconds=None, upstream_worktree=None, native_selection=None):
     started = time.monotonic()
     child_timeout=CONFIG.get('timeout',300) if timeout_seconds is None else max(1,min(CONFIG.get('timeout',300),timeout_seconds))
     call_id = None
-    if runtime in ['codex-chatgpt','claude-subscription','glm-coding-plan']:
+    if native_selection is not None:
+        call_id = control.reserve_native(runtime,native_selection['model'],native_selection.get('reasoning_effort'),task_id,role)
+    elif runtime in harnesses.LEGACY:
         model=argv[argv.index('-m')+1] if runtime=='codex-chatgpt' and '-m' in argv else (argv[argv.index('--model')+1] if '--model' in argv else None)
         model=model or (CONFIG.get('codex_model') if runtime=='codex-chatgpt' else (CONFIG.get('glm',{}).get('model') if runtime=='glm-coding-plan' else CONFIG.get('claude_model')))
         effort=None
@@ -1012,6 +1033,18 @@ def execute(task):
 
 
 
+def verifier_sandbox(worktree):
+    argv = CONFIG.get('verifier_sandbox')
+    if argv is None:
+        argv = [CONFIG.get('codex') or 'codex', 'sandbox', '-P', ':workspace', '-C', '{workspace}', '--']
+    if not isinstance(argv,list) or not argv or any(not isinstance(arg,str) for arg in argv):
+        raise ValueError('Configure the independent verifier sandbox as an argument list')
+    executable = shutil.which(str(Path(argv[0]).expanduser()))
+    if not executable:
+        raise ValueError('Independent verifier sandbox unavailable; install it or configure verifier_sandbox')
+    return [str(Path(executable).resolve()), *(arg.replace('{workspace}',str(worktree)) for arg in argv[1:])]
+
+
 def execute_graph(task, job, artifact, worktree):
     from graph_engine import run, interrupt
     import pr_delivery
@@ -1068,6 +1101,7 @@ def execute_graph(task, job, artifact, worktree):
             raise ValueError('Repository needs an operator-configured acceptance command')
         if not Path(verifier[0]).is_absolute() or not Path(verifier[0]).is_file():
             raise ValueError('Verifier executable must be an absolute existing file')
+        verifier_sandbox(worktree)
         if remote_spec is None:
             ensure_auth(runtime)
         if not worktree.exists():
@@ -1170,6 +1204,27 @@ def execute_graph(task, job, artifact, worktree):
             output.write_text('Enrolled worker produced a patch for independent local verification.')
             control.emit(task.id, 'remote.handoff', {'activity': 'Received remote patch', 'patch_sha256': handoff['patch_sha256']}, revision, task.current_run_id)
             return {'iteration': iteration, 'before_hashes': before_hashes, 'output': str(output), 'agentlog': str(agentlog)}
+        spec = harnesses.registered(CONFIG).get(runtime)
+        if spec:
+            identity = ['git','rev-parse','HEAD','--git-common-dir']
+            git_base = command(identity,worktree)
+            argv, worker_prompt, patch_only = harnesses.invocation(spec,runtime,selected_model,worktree,worker_prompt,writable=True,effort=selected_effort)
+            services.stage(task.id,'running','Running the configured ' + runtime + ' harness')
+            code = run_child(argv,worktree,agentlog,task.id,revision,worker_prompt,runtime=runtime,role='worker',
+                             timeout_seconds=remaining(state),native_selection=worker_selection)
+            if code:
+                raise ValueError(harness_failure(agentlog,code))
+            result = harnesses.response(spec,runtime,agentlog.read_text(errors='replace'))
+            current()
+            if command(identity,worktree) != git_base:
+                raise ValueError('Harness changed the Git base or repository binding')
+            if patch_only:
+                if workspace_hashes(worktree) != before_hashes:
+                    raise ValueError('The read-only harness changed the workspace while proposing a patch')
+                harnesses.apply_patch(sys.modules[__name__],worktree,result)
+            pr_delivery._changed_paths(worktree)
+            output.write_text('Harness patch ready for independent verification.' if patch_only else output_safety.visible_text(result))
+            return {'iteration': iteration, 'before_hashes': before_hashes, 'output': str(output), 'agentlog': str(agentlog)}
         fast_mode = worker_selection.get('fast_mode', False)
         argv=codex_argv(worktree,output,selected_model,selected_effort,fast_mode) if runtime=='codex-chatgpt' else claude_argv(True,runtime,selected_model,selected_effort,fast_mode)
         services.stage(task.id,'running','Worker iteration %d of %d using %s'%(iteration,max_iterations,runtime))
@@ -1190,7 +1245,7 @@ def execute_graph(task, job, artifact, worktree):
         attempt = json.loads(attempt_path.read_text())
         services.stage(task.id,'verifying','Independent operator-configured acceptance checks are running')
         verifylog=artifact/('verification-%d-%d-%s.log'%(revision,iteration,task.current_run_id))
-        verifyargv=[CONFIG['codex'],'sandbox','-P',':workspace','-C',str(worktree),'--']+verifier
+        verifyargv=verifier_sandbox(worktree)+verifier
 
         upstream = state.get('upstream')
         upstream_env = {'upstream_worktree': upstream['worktree']} if upstream else {}
@@ -1323,9 +1378,29 @@ def execute_graph(task, job, artifact, worktree):
             services.stage(task.id, 'done', 'Selected agent returned an answer')
         return {}
 
+    def guard_model_step(name, handler):
+        def execute_step(state):
+            # Keep the intent until the graph advances. A crash after dispatch or before
+            # checkpointing the result leaves no safe way to tell whether inference ran.
+            intent = artifact / f"model-{revision}-{state['iteration']}-{name}.intent"
+            try:
+                intent.touch(exist_ok=False)
+            except FileExistsError:
+                raise Interrupted(f'Model step {name} may have already run. Inspect the preserved worktree '
+                                  'and send a revised instruction to start a new revision.') from None
+            try:
+                return handler(state)
+            except Exception as exc:
+                if not WORKER_STOP.is_set() and not isinstance(exc, TimeoutError):
+                    intent.unlink()
+                raise
+        return execute_step
+
     handlers = {'resolve': resolve, 'planner': plan, 'worker': work, 'verify': verify, 'reviewer': review,
                 'decide': decide, 'prepare': prepare, 'deliver': deliver, 'approval': approval, 'finish': finish,
                 'answer': answer, 'validate_answer': validate_answer}
+    for name in ('planner', 'worker', 'reviewer', 'answer'):
+        handlers[name] = guard_model_step(name, handlers[name])
     policy = services.orchestration_settings()['policy']
     initial = {'iteration': 0, 'deadline': time.time()+policy.get('max_wall_seconds', CONFIG.get('timeout',300)),
                'max_iterations': policy.get('max_iterations', 2) if reviewer else 1, 'has_reviewer': bool(reviewer),

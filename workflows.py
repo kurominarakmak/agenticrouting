@@ -1,5 +1,6 @@
 """Bounded typed delegation and review gates, using the existing Hermes task graph."""
 import json
+import harnesses
 from pathlib import Path
 import re
 import sys
@@ -45,7 +46,14 @@ def harness_text(task,job,artifact,prompt,label='research',schema=None,writable=
         return output.read_text().strip()
     a.ensure_auth(runtime)
     output=artifact/(label+'-%d.txt'%job['revision'])
-    if runtime=='codex-chatgpt':
+    spec = harnesses.registered(a.CONFIG).get(runtime)
+    cwd = Path(a.CONFIG['repositories'][job['repo']]['path'])
+    if spec:
+        candidate = a.STATE / 'worktrees' / task.id
+        if candidate.is_dir():
+            cwd = candidate
+        argv,prompt,_ = harnesses.invocation(spec,runtime,model,cwd,prompt,schema=schema,effort=effort)
+    elif runtime=='codex-chatgpt':
         argv=a.codex_argv(Path(a.CONFIG['repositories'][job['repo']]['path']),output,model,effort,selection.get('fast_mode',False))
         if not writable:argv=['read-only' if x=='workspace-write' else x for x in argv]
         if schema:
@@ -58,9 +66,12 @@ def harness_text(task,job,artifact,prompt,label='research',schema=None,writable=
     role='planner' if label=='plan' else ('reviewer' if label.startswith('review') else ('researcher' if label=='research' else 'worker'))
     remaining=None if deadline is None else deadline-time.monotonic()
     if remaining is not None and remaining<=0:raise TimeoutError('Configured orchestration wall-clock budget exhausted before '+role)
-    code=a.run_child(argv,Path(a.CONFIG['repositories'][job['repo']]['path']),log,task.id,job['revision'],prompt,runtime=runtime,role=role,timeout_seconds=remaining)
+    code=a.run_child(argv,cwd,log,task.id,job['revision'],prompt,runtime=runtime,role=role,timeout_seconds=remaining,
+                     **({'native_selection': {'model':model,'reasoning_effort':effort}} if spec else {}))
     if code:raise ValueError(a.harness_failure(log,code))
-    if runtime in ['claude-subscription','glm-coding-plan']:
+    if spec:
+        output.write_text(harnesses.response(spec,runtime,log.read_text(errors='replace')))
+    elif runtime in ['claude-subscription','glm-coding-plan']:
         data=json.loads(log.read_text())
         if data.get('is_error'):raise ValueError('Claude turn failed')
         output.write_text(json.dumps(data['structured_output']) if schema and data.get('structured_output') is not None else data['result'])

@@ -12,6 +12,7 @@ import subprocess
 import time
 import threading
 import control
+import harnesses
 import urllib.parse
 import urllib.request
 import zipfile
@@ -101,7 +102,7 @@ def orchestration_settings(conn=None):
 
 def _normalized_settings(data, conn):
     changed = False
-    allowed = {'routing': ['auto','local-only','codex-chatgpt','claude-subscription','glm-coding-plan','dsh-local'],
+    allowed = {'routing': ['auto','local-only','dsh-local',*harnesses.native_ids(A.CONFIG)],
                'review_before_done': [True, False], 'notifications': [True, False]}
     if any(k!='orchestration' and (k not in allowed or v not in allowed[k]) for k,v in data.items()):
         raise ValueError('Unsupported setting')
@@ -134,7 +135,13 @@ def _normalized_settings(data, conn):
                 if role=='worker' and backend in ['api','dsh']:raise ValueError('Inference-only and read-only runtimes cannot execute repository changes')
                 if spec.get('mode')=='manual':
                     if backend=='api' and (spec.get('provider') not in normalized['providers'] or not spec.get('model')):raise ValueError('Manual API roles need a configured provider and exact model ID')
-                    if backend=='native' and spec.get('runtime') not in ['codex-chatgpt','claude-subscription','glm-coding-plan']:raise ValueError('Manual native roles need a supported coding harness')
+                    if backend=='native' and spec.get('runtime') not in harnesses.native_ids(A.CONFIG):raise ValueError('Manual native roles need a supported coding harness')
+                if backend == 'native' and spec.get('mode') == 'manual':
+                    runtime = spec.get('runtime')
+                    external = harnesses.registered(A.CONFIG).get(runtime)
+                    if external:
+                        model = spec.get('model') or next(iter(harnesses.model_ids(external)), None)
+                        harnesses.select(external,runtime,model,role=='worker')
                 if spec.get('reasoning_effort'):
                     if backend=='native':
                         runtime = spec.get('runtime')
@@ -155,11 +162,11 @@ def _normalized_settings(data, conn):
                 if key in policy and (type(policy[key]) is not int or not low<=policy[key]<=high):raise ValueError('Invalid bounded policy value for '+key)
             normalized['policy'].update(policy)
         if 'provider_priority' in value:
-            seq=value['provider_priority'];known=set(normalized['providers'])|{'codex-chatgpt','claude-subscription','glm-coding-plan','dsh-local'}
+            seq=value['provider_priority'];known=set(normalized['providers'])|set(harnesses.native_ids(A.CONFIG))|{'dsh-local'}
             if not isinstance(seq,list) or len(seq)>30 or any(x not in known for x in seq):raise ValueError('Provider priority must reference configured providers or harnesses')
             normalized['provider_priority']=seq
         if 'excluded_providers' in value:
-            seq=value['excluded_providers'];known=set(normalized['providers'])|{'codex-chatgpt','claude-subscription','glm-coding-plan','dsh-local'}
+            seq=value['excluded_providers'];known=set(normalized['providers'])|set(harnesses.native_ids(A.CONFIG))|{'dsh-local'}
             if not isinstance(seq,list) or len(seq)>30 or any(x not in known for x in seq):raise ValueError('Provider exclusions must reference configured providers or harnesses')
             normalized['excluded_providers']=seq
         if 'pr_policy' in value:
@@ -240,6 +247,12 @@ def native_efforts(runtime):
         return observed | A.CONFIG.get('codex_reasoning_efforts_by_model', {})
     if runtime == 'claude-subscription':
         return A.CONFIG.get('claude_reasoning_efforts_by_model', {})
+    spec = harnesses.registered(A.CONFIG).get(runtime, {})
+    if spec.get('profile',runtime) in ('pi','antigravity'):
+        values = spec.get('reasoning_efforts_by_model', {})
+        if isinstance(values,dict):
+            return {model: [level for level in levels if level in ('off','minimal','low','medium','high','xhigh','max','ultra')]
+                    for model,levels in values.items() if model in harnesses.model_ids(spec) and isinstance(levels,list)}
     return {}
 
 
@@ -293,6 +306,20 @@ def _discover_unlocked(force=False):
                  'models':list(dict.fromkeys(([A.CONFIG['claude_model']] if claude_configured else []) + list(native_efforts('claude-subscription')))),'model_source':'explicit configuration' if claude_configured else 'unconfigured; no default model inferred',
                  'capabilities':['reasoning','read-only','workspace-write'],'tools':['filesystem'],
                  'quota':'unknown','billing':'subscription','reliability':'not assumed from login alone'})
+    for runtime, spec in harnesses.registered(A.CONFIG).items():
+        profile = spec.get('profile', runtime)
+        exe = harnesses.binary(spec,runtime)
+        ids = harnesses.model_ids(spec)
+        try:
+            can_write = harnesses.mode(spec,runtime) != 'read-only'
+        except ValueError:
+            can_write, ids = False, []
+        rows.append({'id':runtime,'name':spec.get('label') or harnesses.PROFILES[profile][0],'harness':profile,
+                     'external':True,'installed':bool(exe),'available':bool(exe and ids and budget['remaining']),
+                     'models':ids,'default_model':ids[0] if ids else None,
+                     'capabilities':['reasoning','read-only'] + (['workspace-write'] if can_write else []),
+                     'reasoning_efforts_by_model':native_efforts(runtime),'quota':'unknown','billing':'owner-configured',
+                     'authentication':'CLI profile checked on use' if exe else 'Install the configured CLI on the worker'})
     models=[]
     try:models=http_json('http://127.0.0.1:11434/api/tags').get('models',[])
     except (OSError,ValueError):pass
@@ -356,7 +383,7 @@ def select_runtime(dimension, override=None):
     orchestration=orchestration_settings()
     excluded=set(orchestration.get('excluded_providers',[]))
     policy=override or settings()['routing']
-    if policy not in ['auto','local-only','codex-chatgpt','claude-subscription','glm-coding-plan','dsh-local'] and not policy.startswith(('ollama:','lmstudio:')):
+    if policy not in ('auto','local-only','dsh-local', *harnesses.native_ids(A.CONFIG)) and not policy.startswith(('ollama:','lmstudio:')):
         raise ValueError('Override must be an actual compatible runtime')
     if policy in excluded or policy.startswith(('ollama:','lmstudio:')) and policy.split(':',1)[0] in excluded:
         return dimension|{'runtime':'unavailable','blocked_reason':'The selected provider or harness is excluded by owner policy.'}
@@ -376,8 +403,10 @@ def select_runtime(dimension, override=None):
         return dimension|{'runtime':policy}
     if control.native_budget()['remaining']==0:
         return dimension|{'runtime':'unavailable','blocked_reason':'Finite native execution budget is exhausted or not configured; no automatic provider fallback.'}
-    candidates=[r for r in discover()['runtimes'] if r['billing']=='subscription' and r['available'] and r['id'] in A.CONFIG.get('enabled_harnesses',['codex-chatgpt','claude-subscription']) and r['id'] not in excluded]
-    required={'reasoning'} | ({'workspace-write'} if dimension['mode']=='job' else {'read-only'})
+    candidates=[r for r in discover()['runtimes'] if r['available'] and r['id'] not in excluded and (
+        r['billing']=='subscription' and r['id'] in A.CONFIG.get('enabled_harnesses',['codex-chatgpt','claude-subscription'])
+        or r.get('external') and policy == r['id'])]
+    required={'reasoning'} | ({'workspace-write'} if dimension['mode']=='job' and dimension.get('risk')!='read-only' else {'read-only'})
     valid=[r for r in candidates if required.issubset(r['capabilities']) and (policy=='auto' or r['id']==policy)]
     if not valid:
         return dimension|{'runtime':'unavailable','blocked_reason':'No authenticated compatible subscription runtime is available. Sign in locally; metered fallback is disabled.'}
@@ -398,6 +427,9 @@ def select_runtime(dimension, override=None):
             picked, evidence = max(samples, key=score)
             return dimension | {'runtime':picked['id'],'quota':'unknown','routing_evidence':evidence,
                                 'selection_reason':'Selected using recent independent coding verification outcomes for each exact model.'}
+    if valid[0].get('external'):
+        return dimension | {'runtime':valid[0]['id'],'quota':'unknown',
+                            'selection_reason':'Owner selected a compatible configured CLI harness; its profile is checked on use.'}
     return dimension|{'runtime':valid[0]['id'],'quota':'unknown','selection_reason':'Matched required capabilities '+', '.join(sorted(required))+'; subscription login observed; outcome sample sizes retained; no quota visibility or claim of optimality.'}
 
 

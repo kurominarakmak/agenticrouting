@@ -124,6 +124,7 @@ export interface Runtime {
   id: string;
   name: string;
   harness: string;
+  external?: boolean;
   model?: string;
   models?: string[];
   reasoning_effort?: string;

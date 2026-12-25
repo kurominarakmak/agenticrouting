@@ -61,6 +61,21 @@ Quota remains `unknown` unless observed through a runtime error. No token-count-
 
 For GLM, configure `glm.enabled`, `plan_entitlement_confirmed`, an actually included `model`, and `confirmed_plan_models`. Put the user-provided plan key in the installed `state/secrets/glm.json` as `GLM_CODING_PLAN_KEY`, mode `0600`. The defaults contain no model name or entitlement assertion. Keys only enter that supported CLI's environment, never a custom inference API client, Codex, the verifier or an unrelated MCP process.
 
+## Additional CLI harnesses
+
+Enable an entry under `external_harnesses` in the worker's `config.json`, list exact model IDs and restart the service. Sign in through that CLI's official flow on the worker. Enabled harnesses appear in Models, the composer and compatible role pickers. Runs count against the existing native-call budget. Each CLI uses its own account and provider billing.
+
+| Profile | Executable | Repository mode |
+| --- | --- | --- |
+| Pi | `pi` | Reads and edits in the task worktree using file tools. Extensions and project configuration approval are disabled. |
+| Cursor | `cursor-agent` | Proposes a unified diff in Ask mode. Syntropic checks and applies the diff. |
+| Antigravity | `agy` | Proposes a diff in Plan mode by default. The optional `edit` mode uses its accept-edits mode. |
+| Command | Owner-provided CLI or wrapper | Read-only by default. The owner may configure a patch-producing or worktree-editing wrapper. |
+
+For another harness, set `profile` to `command`, provide its `executable`, exact `models`, and `read_args`. It receives the prompt on stdin and returns final text on stdout. Configured arguments can use `{model}` and `{workspace}`. In `patch` mode, the read command must return a unified Git diff for coding work. In `edit` mode, set `edit_args` for the writable call. Register a trusted executable that enforces the intended read or write boundary. A configuration entry does not establish that a particular account or model supports unattended runs.
+
+Pi and Antigravity profiles can declare supported effort levels with `reasoning_efforts_by_model`. Repository work through an external harness requires its own independent verification and owner review before delivery.
+
 ## Provider-neutral Supervisor and orchestration
 
 The Supervisor can use a configured inference API to propose an intent, difficulty, bounded context request, and role plan. The app validates that proposal before routing. Accepted proposal intents are `answer`, `report`, `coding`, `research`, `lookup`, and `clarify`; malformed or unknown labels remain errors. The existing deterministic heuristic remains the named fallback. API adapters have no shell or repository-write path.
@@ -104,7 +119,9 @@ For remote providers, use the documented HTTPS endpoint, set `remote`, `share_co
 
 In Chat, use **Run task → Add projects** to queue work in several allowlisted repositories. Open **Configure** for a project to set its upstream repository or add agent instructions. The downstream task starts when the upstream patch passes its own checks and reaches review. A downstream acceptance command can use `SYNTROPIC_UPSTREAM_WORKTREE` to test the verified upstream checkout. Each patch still requires its own review and delivery approvals.
 
-The model picker and the adjacent effort shortcut edit the same per-run selection. Codex effort levels and Fast mode support come from its local model catalog or explicit configuration. Use `claude_reasoning_efforts_by_model` and `claude_fast_models` to declare supported options for the installed Claude Code models. The native harnesses use a 400,000-token auto-compact ceiling, subject to the model’s context window. Stateless API and local requests use the app’s bounded input.
+The [Agent Team recovery CI](.github/workflows/agent-team.yml) uses two disposable Git repositories and a deterministic CLI harness. It checks parallel work, per-task cancellation, and resuming verification after a worker restart without rerunning completed model steps. If a crash leaves a model step without a checkpoint, same-revision resume stops for inspection. Send a revised instruction to explicitly start a fresh revision.
+
+The model picker and the adjacent effort shortcut edit the same per-run selection. Codex effort levels and Fast mode support come from its local model catalog or explicit configuration. Use `claude_reasoning_efforts_by_model` and `claude_fast_models` to declare supported options for the installed Claude Code models. Codex and Claude Code use a 400,000-token auto-compact ceiling, subject to the model’s context window. Stateless API and local requests use the app’s bounded input.
 
 The default repository delivery policy prepares a patch and description locally and requires separate owner approval for commit, push, and PR creation. `automatic_pr_after_verification` only preauthorizes delivery when both `require_commit_approval` and `require_push_approval` are explicitly false; task-specific instructions prohibiting commit, push, or publication still block automatic delivery. Every action rechecks revision and patch hashes and records an intent/result journal. Ambiguous push or GitHub responses are reconciled by readback; there is no automatic retry, merge, or deployment.
 

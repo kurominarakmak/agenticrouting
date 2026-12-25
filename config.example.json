@@ -6,6 +6,7 @@
   "adaptive_routing": false,
   "codex": "codex",
   "codex_model": null,
+  "verifier_sandbox": null,
   "timeout": 300,
   "repositories": {
     "demo": {
@@ -22,6 +23,11 @@
     "claude-subscription",
     "glm-coding-plan"
   ],
+  "external_harnesses": {
+    "pi": {"enabled": false, "profile": "pi", "models": [], "mode": "edit"},
+    "cursor": {"enabled": false, "profile": "cursor", "models": [], "mode": "patch"},
+    "antigravity": {"enabled": false, "profile": "antigravity", "models": [], "mode": "patch"}
+  },
   "providers": {
     "ollama": {
       "type": "ollama",

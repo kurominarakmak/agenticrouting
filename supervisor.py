@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import providers
 import services
+import harnesses
 import control
 import output_safety
 
@@ -113,7 +114,8 @@ def _native_model(runtime):
     if runtime == "claude-subscription": return app.CONFIG.get("claude_model")
     if runtime == "glm-coding-plan": return app.CONFIG.get("glm", {}).get("model")
     if runtime == "dsh-local": return app.CONFIG.get("dsh", {}).get("model") or app.CONFIG.get("local_model")
-    return None
+    registered = harnesses.registered(app.CONFIG).get(runtime)
+    return next(iter(harnesses.model_ids(registered)), None) if registered else None
 
 
 def _native_effort(runtime):
@@ -128,7 +130,7 @@ def attach_roles(route, override=None):
         worker=providers.role_config("worker")
         worker_enabled=worker.get("enabled",True) is not False
         preferred=override
-        if worker_enabled and worker.get("backend")=="native" and worker.get("runtime"):
+        if not preferred and worker_enabled and worker.get("backend")=="native" and worker.get("runtime"):
             preferred=worker["runtime"]
         elif worker_enabled and worker.get("backend") in ("api","dsh"):
             result["runtime"]="unavailable"
@@ -138,15 +140,16 @@ def attach_roles(route, override=None):
         except ValueError as exc:
             result["runtime"]="unavailable";result["blocked_reason"]=str(exc)
         runtime=result.get("runtime")
-        if runtime in {"codex-chatgpt","claude-subscription","glm-coding-plan"}:
-            assignments["worker"]={"backend":"native","runtime":runtime,"model":(worker.get("model") if worker_enabled else None) or _native_model(runtime),
-                "reasoning_effort":(worker.get("reasoning_effort") if worker_enabled else None) or _native_effort(runtime)}
+        use_worker_preferences = worker_enabled and worker.get("runtime")==runtime
+        if runtime in harnesses.native_ids(services.A.CONFIG):
+            assignments["worker"]={"backend":"native","runtime":runtime,"model":(worker.get("model") if use_worker_preferences else None) or _native_model(runtime),
+                "reasoning_effort":(worker.get("reasoning_effort") if use_worker_preferences else None) or _native_effort(runtime)}
         elif runtime=="dsh-local":assignments["worker"]={"backend":"dsh","runtime":runtime,"model":_native_model(runtime)}
         elif runtime in ("ollama","lmstudio"):
             assignments["worker"]={"backend":"inference-only","runtime":runtime,"model":result.get("model") or services.A.CONFIG.get("local_model")}
             if result.get("task_kind")=="coding":
                 result["runtime"]="unavailable";result["blocked_reason"]="The selected local model has no verified write-capable harness."
-        if worker_enabled and assignments.get("worker"):
+        if use_worker_preferences and assignments.get("worker"):
             assignments["worker"]["model"]=worker.get("model") or assignments["worker"].get("model")
             assignments["worker"]["reasoning_effort"]=worker.get("reasoning_effort") or assignments["worker"].get("reasoning_effort")
     for role in ("planner","reviewer","researcher"):
@@ -332,7 +335,7 @@ def decide(text, conversation, repo, fallback_route, *, task_id=None, override=N
     elif mode=="job":
         worker_spec=providers.role_config("worker")
         preferred=override
-        if worker_spec.get("mode")=="manual":
+        if not preferred and worker_spec.get("mode")=="manual":
             if worker_spec.get("backend")!="native":
                 dimension.update(runtime="unavailable",blocked_reason="Selected Worker backend cannot execute repository changes.")
             else:
@@ -343,9 +346,10 @@ def decide(text, conversation, repo, fallback_route, *, task_id=None, override=N
     else:
         dimension["runtime"]="deterministic"
     worker=dimension.get("runtime") if mode=="job" else None
-    worker_selection={"backend":"native","runtime":worker,"model":_native_model(worker),"reasoning_effort":_native_effort(worker)} if worker in {"codex-chatgpt","claude-subscription","glm-coding-plan"} else ({"backend":"dsh","runtime":worker,"model":_native_model(worker)} if worker=="dsh-local" else None)
-    if worker_selection and providers.role_config("worker").get("model"):
-        worker_selection["model"]=providers.role_config("worker")["model"]
+    worker_selection={"backend":"native","runtime":worker,"model":_native_model(worker),"reasoning_effort":_native_effort(worker)} if worker in harnesses.native_ids(services.A.CONFIG) else ({"backend":"dsh","runtime":worker,"model":_native_model(worker)} if worker=="dsh-local" else None)
+    if worker_selection and worker_spec.get("runtime")==worker:
+        worker_selection["model"]=worker_spec.get("model") or worker_selection.get("model")
+        worker_selection["reasoning_effort"]=worker_spec.get("reasoning_effort") or worker_selection.get("reasoning_effort")
     assignments={"supervisor":provider,"planner":None,"worker":worker_selection,"reviewer":None}
     for role in ("planner","reviewer"):
         explicit=providers.role_config(role)

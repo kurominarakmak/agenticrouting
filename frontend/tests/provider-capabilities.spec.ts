@@ -175,3 +175,31 @@ test("the phone's native remote-provider checkbox stays physically beside its la
   expect(geometry.overlap).toBeGreaterThan(0);
   expect(writes).toEqual([]);
 });
+
+test("a configured CLI is selectable in Ask and a read-only CLI is kept out of coding", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    (key) => sessionStorage.setItem("pawToken", key),
+    token,
+  );
+  await page.goto(target.url);
+  await expect(
+    page.getByRole("button", { name: "Notifications", exact: true }),
+  ).toBeVisible();
+  const picker = page.getByLabel("Model and effort", { exact: true });
+  await picker.click();
+  const runtime = page.getByRole("combobox", { name: "Routing mode" });
+  await runtime.selectOption("fixture-cli");
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Explain the fixture contract.");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(
+    page.getByText("Configured fixture harness answered.", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await picker.click();
+  await expect(runtime.locator("option[value='fixture-cli']")).toHaveCount(0);
+});

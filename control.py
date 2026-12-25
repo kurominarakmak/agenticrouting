@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS paw_native_calls(id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS paw_provider_calls(id INTEGER PRIMARY KEY AUTOINCREMENT,created REAL NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,role TEXT NOT NULL,task_id TEXT,input_tokens INTEGER,output_tokens INTEGER,finished REAL);
 CREATE INDEX IF NOT EXISTS paw_provider_calls_provider ON paw_provider_calls(provider,created);
 CREATE INDEX IF NOT EXISTS paw_provider_calls_task ON paw_provider_calls(task_id,created);''')
+ with A.db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  if 'native' not in {row[1] for row in c.execute('PRAGMA table_info(paw_provider_calls)')}:
+   c.execute('ALTER TABLE paw_provider_calls ADD COLUMN native INTEGER NOT NULL DEFAULT 0')
+   c.execute("UPDATE paw_provider_calls SET native=1 WHERE provider IN ('codex-chatgpt','claude-subscription','glm-coding-plan')")
+  c.commit()
 def payload_safe(payload):
  out={}
  for k,v in payload.items():
@@ -149,8 +155,13 @@ def capability(runtime,model,task_class,min_samples=2):
 
 def reserve_native(runtime='codex-chatgpt',model=None,reasoning_effort=None,task_id=None,role='worker'):
  runtime=runtime or 'codex-chatgpt'
- model=model or (A.CONFIG.get('codex_model') if runtime=='codex-chatgpt' else (A.CONFIG.get('glm',{}).get('model') if runtime=='glm-coding-plan' else A.CONFIG.get('claude_model')))
- if runtime not in ['codex-chatgpt','claude-subscription','glm-coding-plan']:raise ValueError('Unsupported native execution backend')
+ import harnesses
+ import supervisor
+ model = model or supervisor._native_model(runtime)
+ if runtime not in harnesses.native_ids(A.CONFIG):raise ValueError('Unsupported native execution backend')
+ spec = harnesses.registered(A.CONFIG).get(runtime)
+ if spec:
+  harnesses.select(spec,runtime,model,role=='worker')
  if not isinstance(model,str) or not model or len(model)>200:raise ValueError('Native execution requires an explicit configured model ID')
  import services
  if runtime=='codex-chatgpt':
@@ -174,13 +185,13 @@ def reserve_native(runtime='codex-chatgpt',model=None,reasoning_effort=None,task
    ceiling=A.CONFIG.get('native_task_call_budget',4)
    if any(type(x) is not int or x<1 for x in (per_task,native_task,ceiling)):raise ValueError('Invalid native per-task call budget')
    task_used=c.execute('SELECT COUNT(*) FROM paw_provider_calls WHERE task_id=?',(task_id,)).fetchone()[0]
-   native_used=c.execute("SELECT COUNT(*) FROM paw_provider_calls WHERE task_id=? AND provider IN ('codex-chatgpt','claude-subscription','glm-coding-plan')",(task_id,)).fetchone()[0]
+   native_used=c.execute("SELECT COUNT(*) FROM paw_provider_calls WHERE task_id=? AND native=1",(task_id,)).fetchone()[0]
    provider_used=c.execute('SELECT COUNT(*) FROM paw_provider_calls WHERE task_id=? AND provider=?',(task_id,runtime)).fetchone()[0]
    if task_used>=per_task:raise ValueError('Per-task total provider-call budget exhausted before native execution')
    if native_used>=min(native_task,ceiling):raise ValueError('Per-task native call budget exhausted')
    if provider_used>=min(per_task,native_task,ceiling):raise ValueError('Native per-provider per-task call budget exhausted')
   c.execute('INSERT INTO paw_native_calls(created,model,reasoning_effort) VALUES(?,?,?)',(time.time(),model,reasoning_effort))
-  call=c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id) VALUES(?,?,?,?,?)',(time.time(),runtime,model,role,task_id));c.commit()
+  call=c.execute('INSERT INTO paw_provider_calls(created,provider,model,role,task_id,native) VALUES(?,?,?,?,?,1)',(time.time(),runtime,model,role,task_id));c.commit()
   return call.lastrowid
 
 def reserve_provider_call(provider,model,role,task_id,max_output_tokens,budget_calls,task_call_limit):
@@ -216,11 +227,16 @@ def native_usage(lines):
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event,dict) or event.get('type') not in ('turn.completed','result'):
+        if not isinstance(event,dict):
             continue
-        usage = event.get('usage')
+        if event.get('event') == 'result':
+            event = event.get('result')
+        elif event.get('type') not in ('turn.completed','result'):
+            continue
+        usage = event.get('usage') if isinstance(event,dict) else None
         if isinstance(usage,dict):
-            return usage
+            return {'input_tokens': usage.get('input_tokens',usage.get('inputTokens')),
+                    'output_tokens': usage.get('output_tokens',usage.get('outputTokens'))}
     return {}
 
 

@@ -18,7 +18,7 @@ const roles = [
   "reviewer",
   "researcher",
 ] as const;
-const runtimeChoices = [
+const builtInRuntimes = [
   "codex-chatgpt",
   "claude-subscription",
   "glm-coding-plan",
@@ -207,6 +207,17 @@ export function AgentSettings({
                 ?.models.map((m) => m.id) || []),
             ]),
           ];
+          const runtimeChoices = [
+            ...builtInRuntimes,
+            ...runtimes
+              .filter(
+                (runtime) =>
+                  runtime.external &&
+                  (role !== "worker" ||
+                    runtime.capabilities.includes("workspace-write")),
+              )
+              .map((runtime) => runtime.id),
+          ];
           const native = runtimes.filter((r) => runtimeChoices.includes(r.id));
           return (
             <article className="role-editor" key={role}>
@@ -349,12 +360,19 @@ export function AgentSettings({
                             aria-label={`${role} harness`}
                             value={spec.runtime || "codex-chatgpt"}
                             onChange={(e) =>
-                              updateRole(role, { runtime: e.target.value })
+                              updateRole(role, {
+                                runtime: e.target.value,
+                                model: undefined,
+                                reasoning_effort: undefined,
+                              })
                             }
                           >
                             {runtimeChoices.map((x) => (
                               <option key={x} value={x}>
-                                {x}
+                                {native.find(
+                                  (runtime) =>
+                                    runtime.id === x && runtime.external,
+                                )?.name ?? x}
                                 {native.find((r) => r.id === x)?.available
                                   ? " · observed"
                                   : " · may be unavailable"}
@@ -373,7 +391,16 @@ export function AgentSettings({
                             placeholder="Use harness configured model"
                           />
                         </label>
-                        {(spec.runtime === "codex-chatgpt" || spec.runtime === "claude-subscription") && (
+                        {(spec.runtime === "codex-chatgpt" ||
+                          spec.runtime === "claude-subscription" ||
+                          !!native.find(
+                            (runtime) =>
+                              runtime.external &&
+                              runtime.id === spec.runtime &&
+                              Object.keys(
+                                runtime.reasoning_efforts_by_model ?? {},
+                              ).length > 0,
+                          )) && (
                           <label>
                             Reasoning effort{" "}
                             <input

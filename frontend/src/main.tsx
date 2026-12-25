@@ -573,6 +573,15 @@ function App({
     "codex-chatgpt",
     "claude-subscription",
     "glm-coding-plan",
+    ...(s?.registry.runtimes
+      .filter(
+        (runtime) =>
+          runtime.external &&
+          (intent === "ask" ||
+            workflow === "answer" ||
+            runtime.capabilities.includes("workspace-write")),
+      )
+      .map((runtime) => runtime.id) ?? []),
   ];
   const providers = (s?.registry.providers || [])
     .filter((p) => p.enabled)

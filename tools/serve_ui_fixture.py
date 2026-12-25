@@ -39,7 +39,12 @@ def main():
         notes = fixture.root / "notes"
         notes.mkdir()
         (notes / "routing.txt").write_text("Orbit projects use a local router with offline review.")
+        harness = fixture.root / "fixture-external-harness"
+        harness.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nprint('Configured fixture harness answered.')\n")
+        harness.chmod(0o700)
         app.CONFIG.update(
+            external_harnesses={"fixture-cli": {"enabled": True, "profile": "command",
+                "label": "Fixture CLI", "executable": str(harness), "models": ["fixture-answer-model"]}},
             # This synthetic, DISABLED adapter exercises exact IDs in the owner form. It is never contacted.
             providers={"list-editor-fixture": {"type": "openai-compatible", "base_url": "http://127.0.0.1:1234/v1",
                 "enabled": False, "remote": False, "reasoning_parameter": "reasoning_effort",

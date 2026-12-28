@@ -14,6 +14,7 @@ import supervisor
 import providers
 import output_safety
 import fix_memory
+import lesson_wiki
 import workspace_records
 import scheduler
 import remote_worker
@@ -231,7 +232,8 @@ def _verified_report_context(task_id, conversation, repo):
           'provenance':'canonical current-revision verification receipt'}
     try:
         if receipt_path.is_symlink() or not receipt_path.is_file():raise ValueError('Canonical receipt is unavailable')
-        receipt=json.loads(receipt_path.read_text())
+        receipt_bytes=receipt_path.read_bytes()
+        receipt=json.loads(receipt_bytes)
         worktree=STATE/'worktrees'/task_id
         hashes=workspace_hashes(worktree)
         review=receipt.get('review')
@@ -266,7 +268,8 @@ def _verified_report_context(task_id, conversation, repo):
         except (OSError,ValueError,KeyError):pass
         return base|{'status':'verified','verified':True,'verifier_exit_code':0,'runtime':receipt.get('runtime'),
             'model':receipt.get('model'),'verified_at':receipt.get('verified_at'),'changed_files':paths,
-            'case_count':case_count,'delivery':delivery_facts}
+            'case_count':case_count,'delivery':delivery_facts,
+            'receipt_sha256':hashlib.sha256(receipt_bytes).hexdigest()}
     except (OSError,ValueError,KeyError,TypeError):
         return base|{'status':'unverified','verified':False,'reason':'Canonical verification evidence is missing or unavailable.'}
 
@@ -699,7 +702,7 @@ def ensure_auth(runtime):
         services.provider_env(runtime)
         if not (CONFIG.get('claude') or __import__('shutil').which('claude')):raise ValueError('The supported Claude Code harness is not installed for GLM')
     elif runtime=='claude-subscription':
-        try:auth=json.loads(command([CONFIG.get('claude') or __import__('shutil').which('claude'),'--restricted','--setting-sources','','--strict-mcp-config','--mcp-config','{"mcpServers":{}}','auth','status']))
+        try:auth=json.loads(command([CONFIG.get('claude') or __import__('shutil').which('claude'),'--restricted','--setting-sources','','--strict-mcp-config','auth','status']))
         except (OSError,subprocess.SubprocessError,ValueError):raise ValueError('Claude subscription login is unavailable in the isolated CLI profile. Complete its official login flow; no tokens or paid API credentials are imported.')
         if not auth.get('loggedIn') or auth.get('apiProvider')!='firstParty' or auth.get('authMethod') not in ['oauth_token','claude.ai']:
             raise ValueError('First-party Claude subscription login is required; API and third-party credentials refused')
@@ -725,7 +728,7 @@ def frontier_answer(messages,runtime,task_id=None,model=None,reasoning_effort=No
             argv=[('read-only' if x=='workspace-write' else x) for x in argv]
             argv.insert(-1,'--skip-git-repo-check')
         call_id = control.reserve_native(runtime,model,reasoning_effort,task_id,role)
-        process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=clean_env()|services.provider_env(runtime),cwd=directory,text=True,start_new_session=True)
+        process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=clean_env()|services.provider_env(runtime, model),cwd=directory,text=True,start_new_session=True)
         lease=STATE/('inline-%d.json'%process.pid)
         lease.write_text(json.dumps({'pid':process.pid,'identity':process_identity(process.pid)}))
         try:stdout,_=process.communicate(prompt,timeout=CONFIG.get('timeout',300))
@@ -736,9 +739,7 @@ def frontier_answer(messages,runtime,task_id=None,model=None,reasoning_effort=No
         if process.returncode:raise ValueError('Subscription reasoning failed; check login, quota and model availability. No metered fallback.')
         if spec:return output_safety.visible_text(harnesses.response(spec,runtime,stdout))
         if runtime=='codex-chatgpt':return output_safety.visible_text(output.read_text())
-        data=json.loads(stdout)
-        if data.get('is_error'):raise ValueError('Claude subscription turn failed')
-        return output_safety.visible_text(data['result'])
+        return output_safety.visible_text(harnesses.claude_result(stdout)['result'])
 
 
 def clean_env():
@@ -817,9 +818,11 @@ def terminate(process):
 def run_child(argv, cwd, logfile, task_id, revision, stdin=None, runtime=None, role='worker', timeout_seconds=None, upstream_worktree=None, native_selection=None):
     started = time.monotonic()
     child_timeout=CONFIG.get('timeout',300) if timeout_seconds is None else max(1,min(CONFIG.get('timeout',300),timeout_seconds))
+    model = None
     call_id = None
     if native_selection is not None:
-        call_id = control.reserve_native(runtime,native_selection['model'],native_selection.get('reasoning_effort'),task_id,role)
+        model = native_selection['model']
+        call_id = control.reserve_native(runtime,model,native_selection.get('reasoning_effort'),task_id,role)
     elif runtime in harnesses.LEGACY:
         model=argv[argv.index('-m')+1] if runtime=='codex-chatgpt' and '-m' in argv else (argv[argv.index('--model')+1] if '--model' in argv else None)
         model=model or (CONFIG.get('codex_model') if runtime=='codex-chatgpt' else (CONFIG.get('glm',{}).get('model') if runtime=='glm-coding-plan' else CONFIG.get('claude_model')))
@@ -841,7 +844,7 @@ def run_child(argv, cwd, logfile, task_id, revision, stdin=None, runtime=None, r
         release=child_dir/'child.release'
         release.unlink(missing_ok=True)
         launch=[sys.executable,str(ROOT/'child_runner.py'),str(release),str(os.getpid()),json.dumps(argv)]
-        env = clean_env() | services.provider_env(runtime)
+        env = clean_env() | services.provider_env(runtime, model)
         if upstream_worktree is not None:
             env['SYNTROPIC_UPSTREAM_WORKTREE'] = upstream_worktree
         child = subprocess.Popen(launch, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
@@ -1025,6 +1028,13 @@ def execute(task):
                 KB.unblock_task(conn, task.id)
 
     finally:
+        if job['kind'] == 'execute':
+            try:
+                lesson_wiki.record_work(sys.modules[__name__], task, job, worktree)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                control.emit(task.id, 'wiki.export_failed',
+                             {'activity': 'Repository wiki could not be exported. Task evidence remains available.'},
+                             revision)
         import shutil
         names=['observations.json','dsh-tool-sources.json']+[f'{label}-{revision}.{suffix}' for label,suffix in [('reply','txt'),('local','txt'),('plan','txt'),('research','txt'),('receipt','json'),('changes','patch')]]
         for name in names:
@@ -1230,8 +1240,7 @@ def execute_graph(task, job, artifact, worktree):
         services.stage(task.id,'running','Worker iteration %d of %d using %s'%(iteration,max_iterations,runtime))
         code=run_child(argv,worktree,agentlog,task.id,revision,worker_prompt,runtime=runtime,role='worker',timeout_seconds=remaining(state))
         if runtime in ['claude-subscription','glm-coding-plan'] and not code:
-            data=json.loads(agentlog.read_text())
-            if data.get('is_error'):raise ValueError('Claude turn failed; check subscription limits and permissions')
+            data=harnesses.claude_result(agentlog.read_text())
             output.write_text(output_safety.visible_text(data.get('result','')))
         if code:raise ValueError(harness_failure(agentlog,code))
         if not output.exists() or not output.read_text().strip():raise ValueError('Worker returned no output')

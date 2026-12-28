@@ -72,8 +72,7 @@ def harness_text(task,job,artifact,prompt,label='research',schema=None,writable=
     if spec:
         output.write_text(harnesses.response(spec,runtime,log.read_text(errors='replace')))
     elif runtime in ['claude-subscription','glm-coding-plan']:
-        data=json.loads(log.read_text())
-        if data.get('is_error'):raise ValueError('Claude turn failed')
+        data=harnesses.claude_result(log.read_text())
         output.write_text(json.dumps(data['structured_output']) if schema and data.get('structured_output') is not None else data['result'])
     if not output.exists() or not output.read_text().strip():raise ValueError('Runtime returned no output')
     clean=output_safety.visible_text(output.read_text());output.write_text(clean)

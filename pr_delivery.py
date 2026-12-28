@@ -206,7 +206,14 @@ def _owner_operation(operation, task_id, actor, viewed):
 
 
 def commit(task_id,actor, *, viewed=None):
-    return _owner_operation(_commit_locked, task_id, actor, viewed)
+    result = _owner_operation(_commit_locked, task_id, actor, viewed)
+    from lesson_wiki import record_delivery
+    try:
+        record_delivery(services.A, task_id)
+    except (OSError, ValueError):
+        control.emit(task_id, 'wiki.export_failed',
+                     {'activity': 'Local commit confirmed; the wiki could not export its delivery record.'})
+    return result
 
 
 def _push_locked(task_id,actor):

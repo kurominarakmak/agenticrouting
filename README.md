@@ -70,11 +70,17 @@ Enable an entry under `external_harnesses` in the worker's `config.json`, list e
 | Pi | `pi` | Reads and edits in the task worktree using file tools. Extensions and project configuration approval are disabled. |
 | Cursor | `cursor-agent` | Proposes a unified diff in Ask mode. Syntropic checks and applies the diff. |
 | Antigravity | `agy` | Proposes a diff in Plan mode by default. The optional `edit` mode uses its accept-edits mode. |
+| Claude Code (Messages proxy) | `claude` | Uses Claude Code file tools on the task worktree. |
 | Command | Owner-provided CLI or wrapper | Read-only by default. The owner may configure a patch-producing or worktree-editing wrapper. |
 
 For another harness, set `profile` to `command`, provide its `executable`, exact `models`, and `read_args`. It receives the prompt on stdin and returns final text on stdout. Configured arguments can use `{model}` and `{workspace}`. In `patch` mode, the read command must return a unified Git diff for coding work. In `edit` mode, set `edit_args` for the writable call. Register a trusted executable that enforces the intended read or write boundary. A configuration entry does not establish that a particular account or model supports unattended runs.
 
-Pi and Antigravity profiles can declare supported effort levels with `reasoning_efforts_by_model`. Repository work through an external harness requires its own independent verification and owner review before delivery.
+For a Claude Code Messages proxy, set `profile` to `claude-compatible` and provide the proxy's
+`base_url` and exact upstream model IDs in `models`. Use HTTPS for a remote proxy and reference
+an owner-only JSON file in `state/secrets` through `secret_file`. Store the proxy credential as
+`API_KEY` in that file with mode `0600`. Select the registered harness and model in the composer.
+
+Pi, Antigravity, and Claude Code proxy profiles can declare supported effort levels with `reasoning_efforts_by_model`. Repository work through an external harness requires its own independent verification and owner review before delivery.
 
 ## Provider-neutral Supervisor and orchestration
 

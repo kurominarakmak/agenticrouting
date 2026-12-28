@@ -4,10 +4,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from urllib.parse import urlsplit
 
 LEGACY = ('codex-chatgpt', 'claude-subscription', 'glm-coding-plan')
 PROFILES = {'pi': ('Pi', 'pi'), 'cursor': ('Cursor Agent', 'cursor-agent'),
-            'antigravity': ('Antigravity', 'agy'), 'command': ('Command harness', None)}
+            'antigravity': ('Antigravity', 'agy'), 'command': ('Command harness', None),
+            'claude-compatible': ('Claude Code · Messages API', 'claude')}
 
 
 def registered(config):
@@ -34,7 +36,7 @@ def model_ids(spec):
 
 def mode(spec, runtime):
     profile = spec.get('profile', runtime)
-    selected = spec.get('mode', 'edit' if profile == 'pi' else 'read-only' if profile == 'command' else 'patch')
+    selected = spec.get('mode', 'edit' if profile in ('pi', 'claude-compatible') else 'read-only' if profile == 'command' else 'patch')
     if selected not in ('read-only', 'patch', 'edit') or (selected == 'edit' and profile == 'cursor'):
         raise ValueError('Unsupported execution mode for this harness')
     return selected
@@ -56,6 +58,17 @@ def select(spec, runtime, model, writable):
     return selected
 
 
+def compatible_endpoint(spec):
+    value = spec.get('base_url', '')
+    url = urlsplit(value)
+    loopback = url.hostname in ('127.0.0.1', '::1')
+    if (not url.hostname or (url.scheme != 'https' and not (url.scheme == 'http' and loopback))
+            or url.username is not None or url.query or url.fragment):
+        raise ValueError('Use an HTTPS provider URL or a loopback HTTP URL without embedded credentials')
+    if not loopback and not spec.get('secret_file'):
+        raise ValueError('A remote compatible harness requires a dedicated secret file')
+    return value.rstrip('/')
+
 def invocation(spec, runtime, model, cwd, prompt, *, writable=False, schema=None, effort=None):
     selected = select(spec, runtime, model, writable)
     exe = binary(spec, runtime)
@@ -73,6 +86,16 @@ def invocation(spec, runtime, model, cwd, prompt, *, writable=False, schema=None
         tools = 'read,grep,find,ls,edit,write' if direct_edit else 'read,grep,find,ls'
         argv = [exe, '--print', '--no-session', '--no-extensions', '--no-skills',
                 '--no-prompt-templates', '--no-approve', '--no-context-files', '--model', model, '--tools', tools]
+    elif profile == 'claude-compatible':
+        compatible_endpoint(spec)
+        argv = [exe, '--print', '--output-format', 'json', '--restricted', '--setting-sources', '',
+                '--strict-mcp-config', '--mcp-config',
+                '{"mcpServers":{}}',
+                '--permission-mode', 'acceptEdits' if direct_edit else 'manual',
+                '--permission-prompts', 'none', '--tools',
+                'Read,Glob,Grep,Edit,Write' if direct_edit else 'Read,Glob,Grep', '--model', model]
+        if effort:
+            argv += ['--effort', effort]
     elif profile == 'cursor':
         argv = [exe, '--print', '--mode', 'ask', '--sandbox', 'enabled', '--output-format', 'json',
                 '--workspace', str(cwd), '--model', model]
@@ -95,11 +118,26 @@ def invocation(spec, runtime, model, cwd, prompt, *, writable=False, schema=None
     return argv, prompt, writable and selected == 'patch'
 
 
+def claude_result(raw):
+    # Native worker logs combine stdout and stderr, including Claude CLI diagnostics.
+    filtered = '\n'.join(line for line in raw.splitlines()
+                         if not re.match(r'^\[claude-code:[a-z0-9_-]+\] ', line))
+    try:
+        event = json.loads(filtered)
+    except ValueError as exc:
+        raise ValueError('Claude Code did not return a valid headless result') from exc
+    if not isinstance(event, dict) or event.get('is_error') or event.get('subtype') not in (None, 'success'):
+        raise ValueError('Claude Code reported an execution error')
+    return event
+
+
 def response(spec, runtime, raw):
     profile = spec.get('profile', runtime)
     if profile in ('pi','command'):
         return raw.strip()
-    if profile == 'cursor':
+    if profile == 'claude-compatible':
+        value = claude_result(raw).get('result')
+    elif profile == 'cursor':
         try:
             event = json.loads(raw)
         except ValueError as exc:

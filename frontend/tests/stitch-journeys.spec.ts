@@ -267,6 +267,9 @@ test("saved fix keeps its source repository and saved revision distinct from its
   await expect(row).toContainText("Saved from revision " + task.revision);
   await row.getByText("Cause and verification", { exact: true }).click();
   await expect(row).toContainText("Verified with a blank name");
+  await expect(row).toContainText("Exit code 0");
+  await expect(row).toContainText("wiki/verified-fixes/");
+  await expect(row).toContainText("raw/verified-fixes/");
   await row
     .getByRole("button", { name: "Open source task", exact: true })
     .click();

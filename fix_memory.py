@@ -8,6 +8,7 @@ import subprocess
 import time
 
 import services
+import lesson_wiki
 from pr_delivery import SECRET
 
 FIELDS = ('symptom', 'cause', 'fix', 'check')
@@ -89,7 +90,7 @@ def save(data):
         if SECRET.search(value):
             raise ValueError('Remove credential-like values before saving memory')
         lesson[field] = value.strip()
-    with app.gate(), app.db() as conn:
+    with app.gate(), app.db() as conn, app.KB.write_txn(conn):
         job = conn.execute(
             'SELECT repo,revision,cancel,paused,kind FROM paw_jobs WHERE task_id=? AND conversation=?',
             (task_id, conversation),
@@ -111,8 +112,10 @@ def save(data):
         facts = app._verified_report_context(task_id, conversation, repo)
         if not facts.get('verified') or facts.get('task_status') != 'done':
             raise ValueError('A completed task with a current passing verification receipt is required')
-        evidence = {key: facts[key] for key in ('verified_at', 'verifier_exit_code', 'case_count')}
+        evidence = {key: facts[key] for key in ('verified_at', 'verifier_exit_code', 'case_count', 'receipt_sha256')}
         evidence['changed_files'] = facts['changed_files'][:8]
+        updated = time.time()
+        files, evidence['wiki'] = lesson_wiki.prepare(task_id, revision, repo, lesson, evidence, updated)
         conn.execute("""
             INSERT INTO paw_verified_fixes
                 (task_id,revision,repo,repo_path,scope,share_frontier,lesson,evidence,updated)
@@ -121,20 +124,22 @@ def save(data):
                 share_frontier=excluded.share_frontier,lesson=excluded.lesson,
                 evidence=excluded.evidence,updated=excluded.updated
         """, (task_id, revision, repo, str(Path(repo_config['path']).resolve()),
-              scope, int(share_frontier), json.dumps(lesson), json.dumps(evidence), time.time()))
-    return {'task_id': task_id, 'revision': revision, 'scope': scope}
+              scope, int(share_frontier), json.dumps(lesson), json.dumps(evidence), updated))
+        rows = conn.execute('SELECT evidence,updated FROM paw_verified_fixes ORDER BY updated DESC')
+        lesson_wiki.publish(app.STATE / 'llm-wiki', files, rows)
+    return {'task_id': task_id, 'revision': revision, 'scope': scope, 'evidence': evidence}
 
 
 def list_saved():
     with services.A.db() as conn:
         rows = conn.execute("""
-            SELECT task_id, revision, repo, scope, share_frontier, lesson
+            SELECT task_id, revision, repo, scope, share_frontier, lesson, evidence
             FROM paw_verified_fixes ORDER BY updated DESC LIMIT 100
         """).fetchall()
     return [
         {'task_id': row['task_id'], 'revision': row['revision'], 'repo': row['repo'],
          'scope': row['scope'], 'share_frontier': bool(row['share_frontier']),
-         **json.loads(row['lesson'])}
+         **json.loads(row['lesson']), 'evidence': json.loads(row['evidence'])}
         for row in rows
     ]
 

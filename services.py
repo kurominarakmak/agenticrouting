@@ -248,7 +248,7 @@ def native_efforts(runtime):
     if runtime == 'claude-subscription':
         return A.CONFIG.get('claude_reasoning_efforts_by_model', {})
     spec = harnesses.registered(A.CONFIG).get(runtime, {})
-    if spec.get('profile',runtime) in ('pi','antigravity'):
+    if spec.get('profile',runtime) in ('pi','antigravity','claude-compatible'):
         values = spec.get('reasoning_efforts_by_model', {})
         if isinstance(values,dict):
             return {model: [level for level in levels if level in ('off','minimal','low','medium','high','xhigh','max','ultra')]
@@ -294,7 +294,7 @@ def _discover_unlocked(force=False):
                  'quota':'unknown','billing':'subscription','reliability':'observed in local evidence; no comparative ranking'})
     claude=A.CONFIG.get('claude') or shutil.which('claude')
     ca={}
-    try:ca=json.loads(A.command([claude,'--restricted','--setting-sources','','--strict-mcp-config','--mcp-config','{"mcpServers":{}}','auth','status'])) if claude else {}
+    try:ca=json.loads(A.command([claude,'--restricted','--setting-sources','','--strict-mcp-config','auth','status'])) if claude else {}
     except (ValueError,OSError,subprocess.SubprocessError):pass
     supported=bool(ca.get('loggedIn') and ca.get('apiProvider')=='firstParty' and ca.get('authMethod') in ['oauth_token','claude.ai'])
     claude_configured=bool(A.CONFIG.get('claude_model'))
@@ -312,6 +312,8 @@ def _discover_unlocked(force=False):
         ids = harnesses.model_ids(spec)
         try:
             can_write = harnesses.mode(spec,runtime) != 'read-only'
+            if profile == 'claude-compatible':
+                harnesses.compatible_endpoint(spec)
         except ValueError:
             can_write, ids = False, []
         rows.append({'id':runtime,'name':spec.get('label') or harnesses.PROFILES[profile][0],'harness':profile,
@@ -576,7 +578,22 @@ def credential_values(filename):
     return result
 
 
-def provider_env(runtime):
+def provider_env(runtime, model=None):
+    adapter = harnesses.registered(A.CONFIG).get(runtime, {})
+    profile = adapter.get('profile', runtime)
+    if profile == 'claude-compatible':
+        endpoint = harnesses.compatible_endpoint(adapter)
+        key = credential_values(adapter['secret_file']).get('API_KEY') if adapter.get('secret_file') else None
+        if adapter.get('secret_file') and not key:
+            raise ValueError('Compatible harness secret file must contain API_KEY')
+        home = A.STATE / 'providers' / runtime
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return {'CLAUDE_CONFIG_DIR': str(home), 'ANTHROPIC_BASE_URL': endpoint,
+                'ANTHROPIC_AUTH_TOKEN': key or 'syntropic-local',
+                'ANTHROPIC_DEFAULT_SONNET_MODEL': model,
+                'ANTHROPIC_DEFAULT_OPUS_MODEL': model,
+                'ANTHROPIC_DEFAULT_HAIKU_MODEL': model,
+                'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
     if runtime!='glm-coding-plan':return {}
     spec=A.CONFIG.get('glm',{})
     if not spec.get('enabled') or not spec.get('plan_entitlement_confirmed'):raise ValueError('GLM Coding Plan entitlement has not been explicitly configured')

@@ -88,6 +88,7 @@
   "codex_reasoning_effort": null,
   "claude_reasoning_efforts_by_model": {},
   "claude_fast_models": [],
+  "fix_memory_recall": true,
   "native_call_budget": 0,
   "native_task_call_budget": 4
 }

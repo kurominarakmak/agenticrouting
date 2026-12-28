@@ -15,6 +15,14 @@ export interface Task {
   attempts: number;
   error: string;
   graph_node?: string | null;
+  project_progress?: {
+    verification: { iteration: number | null; exit_code: number } | null;
+    dependency: {
+      repo: string;
+      state: "waiting" | "available" | "tested" | "blocked" | "changed";
+      revision: number | null;
+    } | null;
+  };
   fix_memory_scope?: "project" | "global" | null;
   route: Record<string, any> & {
     runtime?: string;

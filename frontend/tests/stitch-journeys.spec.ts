@@ -316,3 +316,69 @@ for (const width of [390, 1440]) {
     );
   });
 }
+
+test("repo wiki shows independent evidence and opens the exact patch", async ({
+  page,
+  request,
+}) => {
+  const api = target.origin + "/api/knowledge/project-wiki";
+  expect((await request.get(api + "?repo=canvas")).status()).toBe(401);
+  expect(
+    (await request.get(api + "?repo=../../outside", { headers })).status(),
+  ).toBe(400);
+  await visit(page, "Knowledge");
+  await page.getByRole("button", { name: "Repo wiki", exact: true }).click();
+  const wiki = page.getByRole("region", {
+    name: "Repository wiki",
+    exact: true,
+  });
+  const repo = wiki.getByRole("combobox", { name: "Repository", exact: true });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    const reads: string[] = [];
+    const capture = (req: { url(): string }) => {
+      const url = new URL(req.url());
+      if (
+        url.pathname === "/api/artifact" &&
+        url.searchParams.has("expected_sha256")
+      )
+        reads.push(url.searchParams.get("path") || "");
+    };
+    page.on("request", capture);
+    try {
+      await repo.selectOption("studio");
+      const studio = wiki
+        .getByRole("article")
+        .filter({ hasText: "blank display names" });
+      await expect(studio).toContainText("greeting.py");
+      await expect(studio).toContainText("Passed (exit code 0)");
+      await repo.selectOption("canvas");
+      await expect(studio).toHaveCount(0);
+      const canvas = wiki
+        .getByRole("article")
+        .filter({ hasText: "companion project" });
+      await expect(canvas).toContainText("Owner approval pending");
+      await canvas
+        .getByRole("button", { name: "Open patch", exact: true })
+        .click();
+      const inspector = page.getByRole("dialog", { name: "Task inspector" });
+      await expect(inspector).toContainText("Repository · canvas");
+      await expect(
+        inspector.getByRole("region", { name: "Artifact preview" }),
+      ).toContainText("greeting.py");
+      await expect(
+        inspector.getByRole("button", { name: "Accept verified changes" }),
+      ).toBeEnabled();
+      expect(
+        reads.some((path) => path.endsWith("prepared-pr-1.patch")),
+      ).toBeTruthy();
+      await page.keyboard.press("Escape");
+      await expect(wiki).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+    } finally {
+      page.off("request", capture);
+    }
+  }
+});

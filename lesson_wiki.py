@@ -1,4 +1,5 @@
 """Export owner-saved lessons in the upstream Karpathy wiki format."""
+from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 from html import escape
@@ -133,8 +134,9 @@ def record_work(app, task, job, worktree):
         selection = route.get('assignments', {}).get('worker', {})
         events = conn.execute("""SELECT event_type, payload FROM paw_agent_events
             WHERE task_id=? AND revision=? AND execution_id=?
-            AND event_type IN ('tool.completed','verification.result','memory.recalled')
-            ORDER BY cursor DESC LIMIT 100""", (task.id, revision, str(task.current_run_id))).fetchall()
+            AND event_type IN ('tool.requested','tool.completed','verification.result','memory.recalled',
+                               'native.turn.started','native.turn.completed','native.turn.failed')
+            ORDER BY cursor DESC LIMIT 1000""", (task.id, revision, str(task.current_run_id))).fetchall()
         checks = []
         recalled = []
         for event in reversed(events):
@@ -147,13 +149,28 @@ def record_work(app, task, job, worktree):
         receipt = app.read_receipt(task.id, revision) if checks and receipt_file.is_file() else {}
         paths = app.workspace_hashes(worktree) if worktree.is_dir() else {}
         changed = [name for name in paths if not PRIVATE_PATH.search(name) and not SECRET.search(name)]
+        observed = Counter(row['event_type'] for row in events)
+        tool_kinds = Counter(
+            json.loads(row['payload']).get('tool', 'native.tool')
+            for row in events if row['event_type'] == 'tool.requested'
+        )
+        context_file = app.STATE / 'artifacts' / task.id / f'chat-context-{revision}.json'
+        context = {}
+        if job['approval'] != 'graph-approved' and context_file.is_file():
+            context = json.loads(context_file.read_text())
         facts = {
             'task_id': task.id, 'revision': revision, 'execution': task.current_run_id,
             'repository': job['repo'], 'status': live['stage'], 'approval': live['approval'],
             'harness': receipt.get('runtime') or selection.get('runtime') or route.get('runtime'),
             'model': receipt.get('model') or selection.get('model') or route.get('model'),
             'changed_files': changed, 'verifier_attempts': checks,
-            'observed_tool_completions': sum(row['event_type'] == 'tool.completed' for row in events),
+            'observed_tool_completions': observed['tool.completed'],
+            'observed_tools': dict(tool_kinds),
+            'observed_native_turns': {phase: observed['native.turn.' + phase]
+                                      for phase in ('started', 'completed', 'failed')},
+            'chat_context': {key: context[key] for key in (
+                'repository_scopes', 'verbatim_messages', 'compacted_messages', 'fix_recall_enabled',
+            ) if key in context},
             'recalled_lessons': recalled,
             'verification_log': receipt.get('verification_log'),
             'receipt_sha256': sha256(receipt_file.read_bytes()).hexdigest() if receipt else None,
@@ -171,3 +188,86 @@ def record_work(app, task, job, worktree):
         if live['approval'] == 'graph-approved':
             summary.append('- Patch review: Approved by owner')
         write_project_record(project_vault(app, job['repo'], repo), job['repo'], 'runs', stem, facts, summary)
+
+
+def project_runs(app, repo_name, offset=0):
+    """Read one allowlisted repo's generated run pages and join live review evidence."""
+    from pr_delivery import SECRET
+
+    repo = app.CONFIG['repositories'].get(repo_name)
+    if not repo:
+        raise ValueError('Repository is not allowlisted')
+    vault = project_vault(app, repo_name, repo)
+    directory = vault / 'wiki/runs'
+    if not directory.is_dir():
+        return {'runs': [], 'has_more': False, 'unavailable': 0}
+
+    page_size = 25
+    paths = sorted((path for path in directory.glob('*.md') if not path.is_symlink()),
+                   key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+    runs, unavailable = [], 0
+    with app.db() as conn:
+        for page in paths[offset:offset + page_size]:
+            match = re.fullmatch(r'([A-Za-z0-9_-]+)-r(\d+)-run-(\d+)', page.stem)
+            if not match:
+                continue
+            task_id, revision, execution = match[1], int(match[2]), int(match[3])
+            try:
+                if page.resolve() != page or page.stat().st_size > 16_384:
+                    raise ValueError
+                source = re.search(r'^> Raw: \[raw/runs/' + re.escape(page.stem)
+                                   + r'-([a-f0-9]{64})\.md\]', page.read_text(encoding='utf-8'), re.M)
+                if not source:
+                    raise ValueError
+                raw = vault / 'raw/runs' / f'{page.stem}-{source[1]}.md'
+                if raw.resolve() != raw or raw.stat().st_size > 262_144:
+                    raise ValueError
+                _, fence, body = raw.read_text(encoding='utf-8').partition('\n```json\n')
+                body, end, tail = body.rpartition('\n```\n')
+                if not fence or not end or tail or sha256(body.encode()).hexdigest() != source[1]:
+                    raise ValueError
+                facts = json.loads(body)
+                if (facts['task_id'], facts['revision'], facts['execution'], facts['repository']) != (
+                    task_id, revision, execution, repo_name
+                ):
+                    raise ValueError
+            except (OSError, ValueError, KeyError, TypeError):
+                unavailable += 1
+                continue
+
+            current = conn.execute('''SELECT t.title, t.status, j.approval, j.revision,
+                d.patch_sha256, d.patch_path, d.commit_sha
+                FROM paw_jobs j JOIN tasks t ON t.id=j.task_id
+                LEFT JOIN paw_pr_delivery d ON d.task_id=j.task_id AND d.revision=j.revision
+                WHERE j.task_id=? AND j.repo=?''', (task_id, repo_name)).fetchone()
+            if not current:
+                continue
+            same_revision = current['revision'] == revision
+            patch = None
+            if same_revision and current['patch_sha256'] and current['patch_path']:
+                artifact = app.STATE / current['patch_path']
+                if (artifact.resolve().is_relative_to(app.STATE / 'artifacts' / task_id)
+                        and artifact.is_file()):
+                    patch = {'sha256': current['patch_sha256']}
+            revision_exit_code = None
+            if patch and not facts.get('verifier_attempts'):
+                try:
+                    receipt = app.read_receipt(task_id, revision)
+                    if receipt.get('revision') == revision and type(receipt.get('exit_code')) is int:
+                        revision_exit_code = receipt['exit_code']
+                except ValueError:
+                    pass
+            runs.append({
+                **{key: facts.get(key) for key in (
+                    'status', 'harness', 'model', 'changed_files', 'verifier_attempts',
+                    'observed_tool_completions', 'observed_tools', 'observed_native_turns',
+                    'chat_context', 'recalled_lessons', 'approval',
+                )},
+                'task_id': task_id, 'revision': revision, 'execution': execution,
+                'title': SECRET.sub('[redacted]', current['title']),
+                'review_status': current['status'] if same_revision else None,
+                'review_approval': current['approval'] if same_revision else None,
+                'commit': current['commit_sha'] if same_revision else None,
+                'patch': patch, 'revision_exit_code': revision_exit_code,
+            })
+    return {'runs': runs, 'has_more': len(paths) > offset + page_size, 'unavailable': unavailable}

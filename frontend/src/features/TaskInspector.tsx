@@ -25,6 +25,7 @@ const taskActions: Record<string, string> = {
 
 export function TaskInspector({
   task,
+  startWithPatch,
   related,
   token,
   error,
@@ -36,6 +37,7 @@ export function TaskInspector({
   close,
 }: {
   task: Task;
+  startWithPatch?: boolean;
   related: Task[];
   token: string;
   error: string;
@@ -146,6 +148,7 @@ export function TaskInspector({
           ].join(":")}
           task={task}
           delivery={task.delivery}
+          startWithPatch={startWithPatch}
           token={token}
           openArtifact={openArtifact}
           reload={reloadReview}

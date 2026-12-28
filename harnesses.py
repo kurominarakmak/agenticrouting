@@ -88,7 +88,7 @@ def invocation(spec, runtime, model, cwd, prompt, *, writable=False, schema=None
                 '--no-prompt-templates', '--no-approve', '--no-context-files', '--model', model, '--tools', tools]
     elif profile == 'claude-compatible':
         compatible_endpoint(spec)
-        argv = [exe, '--print', '--output-format', 'json', '--restricted', '--setting-sources', '',
+        argv = [exe, '--print', '--output-format', 'stream-json', '--verbose', '--restricted', '--setting-sources', '',
                 '--strict-mcp-config', '--mcp-config',
                 '{"mcpServers":{}}',
                 '--permission-mode', 'acceptEdits' if direct_edit else 'manual',
@@ -124,8 +124,18 @@ def claude_result(raw):
                          if not re.match(r'^\[claude-code:[a-z0-9_-]+\] ', line))
     try:
         event = json.loads(filtered)
-    except ValueError as exc:
-        raise ValueError('Claude Code did not return a valid headless result') from exc
+    except ValueError:
+        terminal = []
+        for line in filtered.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get('type') == 'result':
+                terminal.append(record)
+        if len(terminal) != 1:
+            raise ValueError('Claude Code did not return one valid headless result') from None
+        event = terminal[0]
     if not isinstance(event, dict) or event.get('is_error') or event.get('subtype') not in (None, 'success'):
         raise ValueError('Claude Code reported an execution error')
     return event

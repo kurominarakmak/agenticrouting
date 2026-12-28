@@ -31,7 +31,9 @@ import {
 } from "./features/TasksView";
 import { ModelsView } from "./features/ModelsView";
 import { KnowledgeView, useKnowledge } from "./features/KnowledgeView";
+import type { WikiPatch } from "./features/ProjectWiki";
 import { TaskInspector } from "./features/TaskInspector";
+import { ProjectProgress } from "./components/ProjectProgress";
 import { ConnectWorkspace } from "./features/ConnectWorkspace";
 import { Notifications } from "./features/Notifications";
 import { ApiError } from "./api";
@@ -391,11 +393,17 @@ function App({
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }
+  const [wikiPatch, setWikiPatch] = useState<WikiPatch | null>(null);
   function openTask(id: string) {
+    setWikiPatch(null);
     navigationSerial.current++;
     setSelected(id);
     setDrawer(false);
     setError("");
+  }
+  function openTaskPatch(patch: WikiPatch) {
+    openTask(patch.taskId);
+    setWikiPatch(patch);
   }
   const notice = error || connectionError;
   function card(t: Task) {
@@ -933,7 +941,15 @@ function App({
                         {meta.tool_result ? (
                           <Structured value={meta.tool_result} />
                         ) : null}
-                        {links.map(card)}
+                        {Array.isArray(meta.task_ids) && links.length > 0 ? (
+                          <ProjectProgress
+                            tasks={links}
+                            open={openTask}
+                            openPatch={openTaskPatch}
+                          />
+                        ) : (
+                          links.map(card)
+                        )}
                       </div>
                     </article>
                   );
@@ -979,6 +995,7 @@ function App({
                 token={token}
                 action={action}
                 open={openTask}
+                openPatch={openTaskPatch}
               />
             )}
             {page === "Settings" && (
@@ -1468,6 +1485,11 @@ function App({
         <TaskInspector
           key={task.id + ":" + task.revision}
           task={task}
+          startWithPatch={
+            wikiPatch?.taskId === task.id &&
+            wikiPatch.revision === task.revision &&
+            wikiPatch.sha256 === task.delivery?.patch_sha256
+          }
           related={relatedTasks}
           token={token}
           error={notice}

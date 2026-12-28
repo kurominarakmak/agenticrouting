@@ -7,6 +7,7 @@ import { Structured } from "../renderers";
 export function PatchReview({
   task,
   delivery,
+  startWithPatch = false,
   token,
   openArtifact,
   reload,
@@ -15,6 +16,7 @@ export function PatchReview({
 }: {
   task: Task;
   delivery: PreparedDelivery;
+  startWithPatch?: boolean;
   token: string;
   openArtifact: (path: string) => void;
   reload: () => Promise<boolean>;
@@ -35,7 +37,7 @@ export function PatchReview({
   const [conflict, setConflict] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const preview = useRef<HTMLElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(startWithPatch);
   const previewId = useId();
   const recovery = useRef<HTMLButtonElement>(null),
     summary = useRef<HTMLDivElement>(null);

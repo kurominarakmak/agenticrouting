@@ -81,11 +81,16 @@ if args[:2] == ["login", "status"]:
 if args[0] == "sandbox":
     sys.exit(subprocess.call(args[args.index("--") + 1:]))
 prompt = sys.stdin.read()
+assert "Use API contract v2 for both applications." in prompt
 if Path("api.py").is_file():
+    assert "Backend project context marker." in prompt
+    assert "Frontend project context marker." not in prompt
     assert "Add the version field to /api/status." in prompt
     path = Path("api.py")
     path.write_text(path.read_text().replace('{"status": "ok"}', '{"status": "ok", "version": 2}'))
 else:
+    assert "Frontend project context marker." in prompt
+    assert "Backend project context marker." not in prompt
     assert "Render the version alongside the status." in prompt
     source = prompt.split("read-only worktree. Make changes only in your assigned repository: ", 1)[1].splitlines()[0]
     upstream = json.loads(source)
@@ -131,7 +136,13 @@ class ProjectDependenciesTests(unittest.TestCase):
                 self.assertIn('ok (v2)', baseline.stdout)
             self.save_evidence(f'{name}-before.log', f'Exit {baseline.returncode}\n{baseline.stdout}{baseline.stderr}')
 
-        payload = {'text': 'Add API contract version 2 and display it in the frontend.',
+        chat = app.submit('How many legs does a dog have?', workflow='ask', repo='')['conversation']
+        with app.db() as conn, conn:
+            app.message(conn, chat, 'user', 'Use API contract v2 for both applications.')
+            for name in ('backend', 'frontend'):
+                app.message(conn, chat, 'user', f'{name.title()} project context marker.',
+                            meta={'context_repos': [name]})
+        payload = {'text': 'Add API contract version 2 and display it in the frontend.', 'conversation': chat,
                    'workflow': 'single', 'override': 'codex-chatgpt', 'projects': ['frontend', 'backend'],
                    'project_dependencies': {'frontend': 'backend'},
                    'project_instructions': {'frontend': 'Render the version alongside the status.',
@@ -144,11 +155,18 @@ class ProjectDependenciesTests(unittest.TestCase):
         conversation = result['conversation']
         def state():
             return {item['id']: item for item in app.snapshot(conversation)['tasks']}
-        self.assertEqual(state()[frontend_id]['status'], 'waiting_dependency')
+        waiting = state()[frontend_id]
+        self.assertEqual(waiting['status'], 'waiting_dependency')
+        self.assertEqual(waiting['project_progress'], {
+            'verification': None,
+            'dependency': {'repo': 'backend', 'state': 'waiting', 'revision': 1},
+        })
         first_worker = fixture.start_worker()
         self.assertEqual(first_worker.wait(timeout=30), 0)
         self.assertEqual(state()[backend_id]['status'], 'review')
         self.assertEqual(state()[frontend_id]['attempts'], 0)
+        self.assertEqual(state()[frontend_id]['project_progress']['dependency']['state'], 'available')
+        self.assertEqual(state()[backend_id]['project_progress']['verification']['exit_code'], 0)
 
         second_worker = fixture.start_worker()
         self.assertEqual(second_worker.wait(timeout=30), 0)
@@ -164,6 +182,10 @@ class ProjectDependenciesTests(unittest.TestCase):
             self.assertIsNone(task['delivery']['pr_url'])
             self.save_evidence(f'{name}.patch', (fixture.state / task['delivery']['patch_path']).read_text())
             self.save_evidence(f'{name}-after.log', f"Exit 0\n{(fixture.state / receipt['verification_log']).read_text()}")
+        self.assertEqual(tasks[frontend_id]['project_progress'], {
+            'verification': {'iteration': 1, 'exit_code': 0},
+            'dependency': {'repo': 'backend', 'state': 'tested', 'revision': 1},
+        })
         handoff = app.read_receipt(frontend_id, 1)['upstream']
         self.assertEqual(handoff['task_id'], backend_id)
         self.assertEqual(handoff['patch_sha256'], tasks[backend_id]['delivery']['patch_sha256'])

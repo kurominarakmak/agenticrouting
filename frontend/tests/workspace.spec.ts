@@ -565,6 +565,8 @@ for (const [device, width] of [["desktop", 1440], ["mobile", 390]] as const) {
     await page.getByText("Add projects", { exact: true }).click();
     await page.getByRole("checkbox", { name: secondary }).check();
     await expect(page.getByText("2 projects", { exact: true })).toBeVisible();
+    await page.getByText(`Configure ${secondary}`, { exact: true }).click();
+    await page.getByLabel(`Upstream repository for ${secondary}`, { exact: true }).selectOption(primary);
     const panel = await page.getByRole("group", { name: "Additional repositories" }).boundingBox();
     expect(panel?.x).toBeGreaterThanOrEqual(0);
     expect(panel!.x + panel!.width).toBeLessThanOrEqual(width);
@@ -583,6 +585,10 @@ for (const [device, width] of [["desktop", 1440], ["mobile", 390]] as const) {
     };
     await expect.poll(async () => (await state()).map((task: { status: string }) => task.status), { timeout: 30_000 }).toEqual(["review", "review"]);
     const inspector = page.getByRole("dialog", { name: "Task inspector" });
+    const progress = page.getByRole("region", { name: "Repository progress" });
+    await expect(progress).toContainText(`Tested against ${primary} · revision 1`);
+    await expect(progress.getByText("Stopped at patch review · owner approval pending")).toHaveCount(2);
+    await expect(progress.getByText("Independent tests · Passed (exit code 0)")).toHaveCount(2);
     for (const [index, repo] of [primary, secondary].entries()) {
       const card = page.locator(`.chat-stream [data-task-id="${ids[index]}"]`);
       await expect(card).toContainText(repo);

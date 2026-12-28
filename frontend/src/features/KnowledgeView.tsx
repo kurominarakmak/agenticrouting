@@ -12,10 +12,12 @@ import { Button } from "../vendor/Button";
 import { Json } from "../renderers";
 import { ToolConnection } from "./ToolConnection";
 import { Memory } from "./Memory";
+import { ProjectWiki, type WikiPatch } from "./ProjectWiki";
 import { WorkspaceResearch, FixProposals } from "./WorkspaceResearch";
 type Match = { id: string; path: string; ordinal: number; text: string };
 import { FixEvidence, type SavedFix } from "../components/FixEvidence";
 const sections = {
+  wiki: "Repo wiki",
   files: "Indexed files",
   fixes: "Saved fixes",
   notes: "Workspace notes",
@@ -105,12 +107,14 @@ export function KnowledgeView({
   token,
   action,
   open,
+  openPatch,
 }: {
   model: ReturnType<typeof useKnowledge>;
   snapshot: Snapshot | null;
   token: string;
   action: Action;
   open: (id: string) => void;
+  openPatch: (patch: WikiPatch) => void;
 }) {
   const [syncing, setSyncing] = useState<string | null>(null),
     [synced, setSynced] = useState("");
@@ -151,6 +155,20 @@ export function KnowledgeView({
           ),
         )}
       </div>
+      {k.section === "wiki" && (
+        <ResourceBoundary
+          loading={!s}
+          waiting="Loading repositories…"
+          none={null}
+        >
+          <ProjectWiki
+            repos={s?.resources.repositories ?? []}
+            token={token}
+            open={open}
+            openPatch={openPatch}
+          />
+        </ResourceBoundary>
+      )}
       {k.section === "files" && (
         <>
           <form

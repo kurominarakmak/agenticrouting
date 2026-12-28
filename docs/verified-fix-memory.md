@@ -2,6 +2,15 @@
 
 ## Per-repository work log
 
+In the website, open **Knowledge → Repo wiki** and select a repository. Each
+run shows the observed file changes, independent test attempts, and patch
+review status. **Open patch** opens the task inspector for the current
+revision, with the patch preview expanded. Earlier runs remain visible with
+their recorded evidence. The additional evidence panel shows observed harness
+turns, tool requests, and the number of prior chat messages delivered.
+Claude Code and Codex tool events use the same event categories. The raw
+tool inputs and outputs stay out of this view.
+
 After each coding execution, Syntropic writes a Markdown work record under
 `STATE/llm-wiki/projects/<repo>-<path-id>/wiki/`. Each project has its own
 index. A run page records the observed harness, changed files, verifier attempts,
@@ -45,6 +54,10 @@ lesson eligible for recall from other configured projects. Remote sharing is a
 separate checkbox. Leave it off for local inference only. Subscription coding
 agents also require it to be on. A save for the same task revision updates the
 lesson instead of creating a duplicate.
+
+For a controlled comparison, set `fix_memory_recall: false` in a disposable
+configuration to skip verified-fix retrieval while keeping chat history and
+project evidence available. The default is enabled.
 
 The coding graph ranks up to three candidates from the newest 200 eligible
 lessons after filtering common words and folding simple English plurals. A

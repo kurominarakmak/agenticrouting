@@ -154,8 +154,10 @@ def terms(text):
 
 
 def recall(query, repo, *, frontier=False, exclude=None):
-    query_terms = terms(query)
     app = services.A
+    if app.CONFIG.get('fix_memory_recall', True) is False:
+        return []
+    query_terms = terms(query)
     model = app.CONFIG.get('fix_embedding_model')
     if len(query_terms) < 2 and not model:
         return []

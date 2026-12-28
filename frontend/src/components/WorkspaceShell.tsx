@@ -124,7 +124,10 @@ export function Sidebar({
             .filter(
               (c) =>
                 c.id === active ||
-                !shownAttention.some((t) => t.conversation === c.id),
+                !shownAttention.some((t) => t.conversation === c.id) ||
+                shownAttention.some(
+                  (t) => t.conversation === c.id && t.route.multi_project,
+                ),
             )
             .map((c) => (
               <Button

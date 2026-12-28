@@ -96,6 +96,7 @@ def replay(task_id,after=0,revision=None,limit=200):
  return {'events':events,'revision':row['revision'],'cursor':events[-1]['cursor'] if events else after,'has_more':len(events)==limit}
 
 def ingest(path,task_id,revision,execution_id):
+ from native_evidence import events as native_events
  if not path.exists():return
  # A child controls its log content, not event identity or the allowed projection.
  key=(str(path),task_id,revision,execution_id)
@@ -111,18 +112,19 @@ def ingest(path,task_id,revision,execution_id):
     emit(task_id,'event.omitted',{'activity':'Oversized untrusted log record omitted'},revision,execution_id,source_key=path.name+':'+str(number));continue
    try:data=json.loads(line)
    except ValueError:continue
+   if not isinstance(data,dict):continue
    e=data.get('payload',{}).get('event',{});kind=e.get('type');d=e.get('data',{});out=None;payload={}
    if kind=='tool/call':out='tool.requested';payload={'tool':d.get('name'),'call_id':d.get('callId')}
    elif kind=='tool/result':out='tool.completed';m=d.get('message',{});payload={'call_id':m.get('toolCallId'),'is_error':bool(m.get('isError'))}
    elif kind=='step/start':out='agent.step.started'
    elif kind=='turn/end':out='agent.turn.ended'
-   elif data.get('type') in ['thread.started','turn.started','turn.completed','turn.failed']:out='native.'+data['type']
-   elif data.get('type') in ['item.started','item.completed'] and data.get('item',{}).get('type')=='command_execution':out='tool.requested' if data['type']=='item.started' else 'tool.completed';payload={'tool':'native.command','exit_code':data.get('item',{}).get('exit_code')}
    if data.get('type')=='usage':out='usage.observed';payload={'input_tokens':data.get('usage',{}).get('inputTokens'),'output_tokens':data.get('usage',{}).get('outputTokens')}
-   if out:
-    accepted=emit(task_id,out,payload,revision,execution_id,source_key=path.name+':'+str(number))
-    if accepted and out=='tool.requested':
-     with A.db() as c:c.execute('UPDATE paw_jobs SET activity=? WHERE task_id=? AND revision=? AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND current_run_id=?)',('Tool requested: '+str(payload.get('tool','native tool'))[:100],task_id,revision,task_id,execution_id))
+   observations=[(out,payload)] if out else native_events(data)
+   for index,(event,fields) in enumerate(observations):
+    key_suffix = f':{index}' if index else ''
+    accepted=emit(task_id,event,fields,revision,execution_id,source_key=path.name+':'+str(number)+key_suffix)
+    if accepted and event=='tool.requested':
+     with A.db() as c:c.execute('UPDATE paw_jobs SET activity=? WHERE task_id=? AND revision=? AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND current_run_id=?)',('Tool requested: '+str(fields.get('tool','native tool'))[:100],task_id,revision,task_id,execution_id))
 
 def local_identity(model):
     try:
